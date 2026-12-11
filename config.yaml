@@ -1,0 +1,13 @@
+# Memory Hub 启动配置
+# AI 相关设置（厂商 / 地址 / 模型 / Key）请在网页左侧「⚙️ AI 设置」里修改，
+# 会保存到 data/settings.json，改完立即生效，无需重启。
+#
+# 访问密钥同样保存在 data/settings.json，并在启动时写入 data/API_KEY.txt。
+# 这里不再保留密钥，避免出现「配置文件里那枚已经失效的钥匙」。
+
+server:
+  host: 127.0.0.1
+  port: 8765
+
+storage:
+  db_path: "data/memory.db"

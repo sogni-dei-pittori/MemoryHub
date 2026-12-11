@@ -1,0 +1,169 @@
+"""Runtime settings store (data/settings.json) layered over config.yaml.
+
+config.yaml keeps the bootstrap defaults (server / storage / api_key).
+Everything the user can change in the UI lives in data/settings.json so we
+never destroy the comments in config.yaml.
+"""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG_FILE = ROOT / "config.yaml"
+DATA_DIR = ROOT / "data"
+
+PLACEHOLDER_KEY = "CHANGE_ME_TO_A_RANDOM_LONG_STRING"
+
+
+def settings_file() -> Path:
+    """Resolve the settings path at call time so tests can redirect it."""
+    override = os.environ.get("MEMORY_HUB_SETTINGS")
+    return Path(override) if override else (DATA_DIR / "settings.json")
+
+DEFAULT_LLM = {
+    "enabled": False,
+    "provider": "custom",
+    "base_url": "",
+    "api_key": "",
+    "model": "",
+}
+
+DEFAULT_EMBEDDING = {
+    "provider": "none",  # none | openai_compatible | ollama | local
+    "base_url": "",
+    "api_key": "",
+    "model": "",
+    "dim": 0,
+}
+
+
+def _pick(raw: dict, template: dict) -> dict:
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for k in template:
+        if k in raw and raw[k] is not None:
+            out[k] = raw[k]
+    return out
+
+
+def _read_yaml() -> dict:
+    if not CONFIG_FILE.exists():
+        return {}
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            return yaml.safe_load(f) or {}
+    except Exception:
+        return {}
+
+
+def _read_json() -> dict:
+    path = settings_file()
+    if not path.exists():
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
+
+
+def _write_json(data: dict) -> None:
+    path = settings_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def load_settings() -> dict:
+    """Merge config.yaml defaults with the runtime settings.json overrides."""
+    y = _read_yaml()
+    j = _read_json()
+
+    llm = dict(DEFAULT_LLM)
+    llm.update(_pick(y.get("llm") or {}, DEFAULT_LLM))
+    llm.update(_pick(j.get("llm") or {}, DEFAULT_LLM))
+    # Legacy config.yaml had no "enabled" flag: treat a filled key as enabled
+    if "enabled" not in (j.get("llm") or {}) and "enabled" not in (y.get("llm") or {}):
+        llm["enabled"] = bool(str(llm.get("api_key") or "").strip())
+
+    emb = dict(DEFAULT_EMBEDDING)
+    emb.update(_pick(y.get("embedding") or {}, DEFAULT_EMBEDDING))
+    emb.update(_pick(j.get("embedding") or {}, DEFAULT_EMBEDDING))
+    if str(emb.get("provider") or "") == "":
+        emb["provider"] = "none"
+
+    client_key = str(j.get("client_api_key") or "").strip()
+    if not client_key or client_key == PLACEHOLDER_KEY:
+        # A single source of truth: settings.json. Never resurrect the
+        # placeholder that used to live in config.yaml.
+        client_key = "mk_" + secrets.token_urlsafe(32)
+
+    settings = {
+        "llm": llm,
+        "embedding": emb,
+        "client_api_key": client_key,
+    }
+
+    # Persist so the generated key stays stable across restarts
+    if j.get("client_api_key") != client_key:
+        stored = dict(j)
+        stored["client_api_key"] = client_key
+        _write_json(stored)
+
+    return settings
+
+
+def save_settings(patch: dict) -> dict:
+    """Persist a partial patch and return the merged settings."""
+    current = load_settings()
+
+    if isinstance(patch.get("llm"), dict):
+        current["llm"].update(_pick(patch["llm"], DEFAULT_LLM))
+    if isinstance(patch.get("embedding"), dict):
+        current["embedding"].update(_pick(patch["embedding"], DEFAULT_EMBEDDING))
+    if isinstance(patch.get("client_api_key"), str) and patch["client_api_key"].strip():
+        current["client_api_key"] = patch["client_api_key"].strip()
+
+    # Normalise types
+    current["llm"]["enabled"] = bool(current["llm"].get("enabled"))
+    current["llm"]["base_url"] = str(current["llm"].get("base_url") or "").strip()
+    current["llm"]["model"] = str(current["llm"].get("model") or "").strip()
+    current["llm"]["api_key"] = str(current["llm"].get("api_key") or "").strip()
+    current["llm"]["provider"] = str(current["llm"].get("provider") or "custom").strip()
+
+    current["embedding"]["base_url"] = str(current["embedding"].get("base_url") or "").strip()
+    current["embedding"]["model"] = str(current["embedding"].get("model") or "").strip()
+    current["embedding"]["api_key"] = str(current["embedding"].get("api_key") or "").strip()
+    current["embedding"]["provider"] = str(current["embedding"].get("provider") or "none").strip()
+    try:
+        current["embedding"]["dim"] = int(current["embedding"].get("dim") or 0)
+    except (TypeError, ValueError):
+        current["embedding"]["dim"] = 0
+
+    _write_json({
+        "llm": current["llm"],
+        "embedding": current["embedding"],
+        "client_api_key": current["client_api_key"],
+    })
+    return current
+
+
+def db_path(settings: dict | None = None) -> Path:
+    y = _read_yaml()
+    rel = (y.get("storage") or {}).get("db_path") or "data/memory.db"
+    p = Path(rel)
+    if not p.is_absolute():
+        p = ROOT / p
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def server_config() -> dict:
+    y = _read_yaml()
+    return y.get("server") or {}
