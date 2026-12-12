@@ -7,6 +7,7 @@ busy_timeout absorbs the remaining contention with other processes.
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sqlite3
 import threading
@@ -555,7 +556,48 @@ class Database:
                 if nid not in seen:
                     hits.append((nid, score))
 
+        # 中文连续短语兜底：「怎么检索记忆」这类无空格长查询整串进不了
+        # trigram 索引，按 2 字滑窗拆词逐词 LIKE，命中窗口越多越靠前。
+        if len(hits) < limit:
+            seen = {h[0] for h in hits}
+            for nid, score in self._cjk_bigram_search(q, limit):
+                if nid not in seen:
+                    hits.append((nid, score))
+
         return hits[:limit]
+
+    def _cjk_bigram_search(self, query: str, limit: int) -> list[tuple[int, float]]:
+        runs = re.findall(r"[一-鿿]{2,}", query)
+        if not runs:
+            return []
+        grams: list[str] = []
+        for run in runs[:8]:
+            if len(run) == 2:
+                grams.append(run)
+            else:
+                grams.extend(run[i:i + 2] for i in range(len(run) - 1))
+        grams = grams[:24]  # 上限防慢查询
+        if not grams:
+            return []
+
+        conn = self.connect()
+        counts: dict[int, int] = {}
+        for gram in grams:
+            like = f"%{like_escape(gram)}%"
+            try:
+                rows = conn.execute(
+                    "SELECT id FROM notes WHERE (title LIKE ? ESCAPE '\\' "
+                    "OR content LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\') "
+                    "LIMIT 200",
+                    (like, like, like),
+                ).fetchall()
+            except sqlite3.Error:
+                continue
+            for r in rows:
+                counts[r["id"]] = counts.get(r["id"], 0) + 1
+        # 分数排在整串 LIKE 之后，避免盖过精确命中
+        ranked = sorted(counts.items(), key=lambda x: -x[1])[:limit]
+        return [(nid, -1000.0 + cnt) for nid, cnt in ranked]
 
     def vec_search(self, embedding: list[float], limit: int = 20) -> list[tuple[int, float]]:
         conn = self.connect()

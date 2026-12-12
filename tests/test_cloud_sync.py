@@ -55,6 +55,11 @@ class FakeWebDAV:
         if method == "PUT":
             self.put(rel, request.content)
             return httpx.Response(204)
+        if method == "DELETE":
+            if rel not in self.files:
+                return httpx.Response(404)
+            self.files.pop(rel)
+            return httpx.Response(204)
         if method == "MKCOL":
             if rel.rstrip("/") in self.dirs:
                 return httpx.Response(405)
@@ -254,6 +259,61 @@ def test_engine_refuses_mass_remote_delete(fake_dav, tmp_path):
     assert len(list(notes.glob("*.md"))) == 4
 
 
+def test_engine_local_delete_propagates_to_remote(fake_dav, tmp_path):
+    """本地删笔记 → 远端也要删，且下轮不能复活。"""
+    engine, notes = make_engine(tmp_path)
+    p = notes / "00001-a.md"
+    p.write_bytes(b"v1")
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+    assert "notes/00001-a.md" in fake_dav.files
+
+    p.unlink()  # 本地删除
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["remote_deleted"] == 1
+    assert "notes/00001-a.md" not in fake_dav.files
+
+    # 再跑一轮：远端已删、快照已清，绝不能复活
+    with engine_client(fake_dav, tmp_path) as c:
+        r2 = engine.run(c, "notes")
+    assert r2["downloaded"] == 0
+    assert not p.exists()
+    assert "notes/00001-a.md" not in fake_dav.files
+
+
+def test_engine_remote_changed_while_local_deleted_downloads(fake_dav, tmp_path):
+    """本地删了，但远端在删除期间又改出新版本 → 视为远端新内容，下载回来。"""
+    engine, notes = make_engine(tmp_path)
+    p = notes / "00001-a.md"
+    p.write_bytes(b"v1")
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+
+    p.unlink()
+    fake_dav.put("notes/00001-a.md", b"v2-remote")  # etag 变了
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["remote_deleted"] == 0
+    assert r["downloaded"] == 1
+    assert p.read_bytes() == b"v2-remote"
+
+
+def test_engine_refuses_mass_local_delete(fake_dav, tmp_path):
+    """本地一次性消失超一半（目录配错/误删目录）→ 不把删除扩散到远端。"""
+    engine, notes = make_engine(tmp_path)
+    for i in range(4):
+        (notes / f"0000{i}-a.md").write_bytes(f"v{i}".encode())
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+    for i in range(3):
+        (notes / f"0000{i}-a.md").unlink()
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["remote_deleted"] == 0
+    assert len(fake_dav.files) == 4  # 远端一个都没被删
+
+
 # ---------------------------------------------------------------------- API
 
 def test_settings_sync_roundtrip(client, tmp_path):
@@ -298,4 +358,62 @@ def test_sync_run_requires_url(client):
     # 测试环境没配 URL -> 提示先配置
     assert body["ok"] is False
     assert "WebDAV" in body["message"]
+
+
+def test_settings_sync_partial_update_keeps_other_fields(client):
+    """只传 remote_dir 不能把 url / username / 密码 / 开关冲掉。"""
+    r = client.put("/v1/settings", json={"sync": {
+        "enabled": True, "url": "https://dav.jianguoyun.com/dav/",
+        "username": "me@example.com", "password": "app-pass-123",
+        "interval": 15,
+    }})
+    assert r.status_code == 200
+    r2 = client.put("/v1/settings", json={"sync": {"remote_dir": "other-dir"}})
+    assert r2.status_code == 200
+    body = r2.json()["sync"]
+    assert body["remote_dir"] == "other-dir"
+    assert body["url"] == "https://dav.jianguoyun.com/dav"
+    assert body["username"] == "me@example.com"
+    assert body["enabled"] is True
+    assert body["interval"] == 15
+    assert body["has_key"] is True
+
+
+def test_chinese_phrase_search_falls_back_to_bigrams(client):
+    """「怎么检索记忆」这类无空格长查询应通过 2 字滑窗命中。"""
+    client.post("/v1/notes", json={
+        "title": "检索方案讨论",
+        "content": "今天开会讨论了记忆库的检索方案，先做关键词再做向量",
+    })
+    r = client.post("/v1/search", json={"q": "怎么检索记忆", "top_k": 5})
+    assert r.status_code == 200
+    titles = [x["title"] for x in r.json()["results"]]
+    assert any("检索" in t for t in titles)
+
+
+def test_search_circuit_breaker_skips_vector_after_failures(client, app):
+    """向量模型连续失败后进入熔断，不再为每次搜索付出失败调用的延迟。"""
+    class BadEmbedder:
+        enabled = True
+        name = "bad"
+        model = "x"
+        calls = 0
+
+        def embed_one(self, text):
+            BadEmbedder.calls += 1
+            raise RuntimeError("api down")
+
+    app.state.embedder = BadEmbedder()
+    app.state.embed_failures = 0
+    app.state.embed_breaker_until = 0.0
+
+    for _ in range(3):
+        r = client.post("/v1/search", json={"q": "你好", "top_k": 3})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["mode"] == "keyword"
+        assert body["degraded_reason"]
+
+    # 两次失败触发熔断，第三次搜索不再调用 embed_one
+    assert BadEmbedder.calls == 2
 

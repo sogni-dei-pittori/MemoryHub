@@ -103,6 +103,22 @@ def sync_status(_: str = Depends(verify_api_key)):
     return dict(_SYNC_STATE)
 
 
+@router.get("/browse")
+def browse_remote(request: Request, path: str = "", _: str = Depends(verify_api_key)):
+    """列出云端某目录下的子目录，供前端「远端目录」选择器用。"""
+    cfg = request.app.state.settings["sync"]
+    if not (cfg.get("url") or "").strip():
+        return {"ok": False, "dirs": [], "message": "请先填写并保存 WebDAV 地址"}
+    try:
+        with _client_of(cfg, timeout=10.0) as client:
+            dirs = client.list_dirs(path.strip("/"))
+        return {"ok": True, "path": path.strip("/"), "dirs": dirs}
+    except WebDAVError as e:
+        return {"ok": False, "dirs": [], "message": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "dirs": [], "message": f"{type(e).__name__}: {e}"}
+
+
 @router.post("/test")
 def test_sync(payload: SyncTestPayload, request: Request, _: str = Depends(verify_api_key)):
     """测试 WebDAV 连通性。密码留空时复用已保存的（这本来就是本服务的凭据）。"""

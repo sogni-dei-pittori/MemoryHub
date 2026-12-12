@@ -1,6 +1,8 @@
 """Hybrid search: FTS5 + vector, fused with Reciprocal Rank Fusion."""
 from __future__ import annotations
 
+import time
+
 from fastapi import APIRouter, Depends, Request
 
 from ..auth import verify_api_key
@@ -8,6 +10,10 @@ from ..models import SearchRequest
 from ..tags import parse_tags
 
 router = APIRouter(prefix="/v1/search", tags=["search"])
+
+# 向量熔断：连续失败后暂停向量调用，避免每次搜索都白白等一次注定失败的请求
+_EMBED_FAIL_LIMIT = 2
+_EMBED_BREAK_SECONDS = 300.0
 
 
 def _rrf_fuse(*hit_lists: list[tuple[int, float]], k: int = 60) -> dict[int, float]:
@@ -34,13 +40,26 @@ def search(
 
     vec_hits: list[tuple[int, float]] = []
     vector_used = False
+    degraded_reason = ""
     if app.state.embedder.enabled:
-        try:
-            vec = app.state.embedder.embed_one(body.q)
-            vec_hits = db.vec_search(vec, limit=pool)
-            vector_used = bool(vec_hits)
-        except Exception as e:  # noqa: BLE001 - degrade to keyword search
-            print(f"[warn] 向量检索失败，退回关键词: {type(e).__name__}: {e}")
+        breaker_until = getattr(app.state, "embed_breaker_until", 0.0)
+        if time.time() < breaker_until:
+            degraded_reason = "向量模型连续失败，已临时降级为关键词检索"
+        else:
+            try:
+                vec = app.state.embedder.embed_one(body.q)
+                vec_hits = db.vec_search(vec, limit=pool)
+                vector_used = bool(vec_hits)
+                app.state.embed_failures = 0
+            except Exception as e:  # noqa: BLE001 - degrade to keyword search
+                print(f"[warn] 向量检索失败，退回关键词: {type(e).__name__}: {e}")
+                failures = getattr(app.state, "embed_failures", 0) + 1
+                app.state.embed_failures = failures
+                if failures >= _EMBED_FAIL_LIMIT:
+                    app.state.embed_breaker_until = time.time() + _EMBED_BREAK_SECONDS
+                    app.state.embed_failures = 0
+                    print(f"[warn] 向量模型连续失败 {failures} 次，熔断 {int(_EMBED_BREAK_SECONDS)} 秒")
+                degraded_reason = f"向量模型暂不可用，本次使用关键词检索：{type(e).__name__}"
 
     fused = _rrf_fuse(fts_hits, vec_hits)
     ranked = sorted(fused.items(), key=lambda x: -x[1])
@@ -68,4 +87,5 @@ def search(
         "total": len(matched),
         "returned": len(results),
         "mode": "hybrid" if vector_used else "keyword",
+        "degraded_reason": degraded_reason,
     }

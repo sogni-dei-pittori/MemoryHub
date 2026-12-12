@@ -876,8 +876,15 @@
         </div>
         <div class="field">
           <label>远端目录</label>
-          <input id="syncRemoteDir" placeholder="memory-hub-notes" spellcheck="false"
-                 data-tip="同步到网盘里的哪个文件夹，所有设备保持一致">
+          <div class="row2">
+            <input id="syncRemoteDir" placeholder="memory-hub-notes" spellcheck="false" style="flex:1"
+                   data-tip="同步到网盘里的哪个文件夹，所有设备保持一致">
+            <button class="btn btn-ghost btn-sm" onclick="browseRemote('')"
+                    data-tip="连接云端并列出可选目录（需先保存地址/账号/密码）">浏览云端</button>
+          </div>
+          <select id="syncDirList" style="display:none;margin-top:6px"
+                  onchange="onPickRemoteDir()" data-tip="从云端目录里选，避免手输路径对错不上"></select>
+          <div class="note-line" id="syncDirHint">坚果云的 WebDAV 根目录下能看到「我的坚果云」文件夹，客户端同步的文件都在它下面。</div>
         </div>
         <div class="switch-row">
           <span class="switch-label">自动同步</span>
@@ -1658,6 +1665,34 @@ async function syncFiles() {
 }
 
 /* ================= 云端同步（WebDAV） ================= */
+async function browseRemote(path) {
+  const list = $('syncDirList');
+  const hint = $('syncDirHint');
+  try {
+    const r = await api('/v1/sync/browse?path=' + encodeURIComponent(path || ''));
+    if (!r.ok) { toast(r.message || '无法列出云端目录', 'error'); return; }
+    if (!r.dirs.length) {
+      if (hint) hint.textContent = '这个目录下没有子文件夹，直接在上方输入要用的目录名即可';
+      return;
+    }
+    // 拼出带父级的完整路径，选中即回填
+    list.innerHTML = '<option value="">选择云端目录…</option>' +
+      r.dirs.map(d => `<option value="${(path ? path + '/' : '') + d}">${(path ? path + '/' : '') + d}</option>`).join('');
+    list.style.display = 'block';
+    if (hint) hint.textContent = '从下拉框选择云端目录，选中后自动填入上方输入框';
+  } catch (e) { /* api() 已提示 */ }
+}
+
+function onPickRemoteDir() {
+  const list = $('syncDirList');
+  if (list.value) {
+    $('syncRemoteDir').value = list.value;
+    list.style.display = 'none';
+    const hint = $('syncDirHint');
+    if (hint) hint.textContent = '已选择：' + list.value + '（记得点「保存配置」）';
+  }
+}
+
 function collectSync() {
   const interval = parseInt($('syncInterval').value || '0', 10) || 0;
   const passEl = $('syncPass');

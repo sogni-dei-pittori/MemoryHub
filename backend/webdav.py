@@ -138,6 +138,41 @@ class WebDAVClient:
         if r.status_code not in (200, 201, 204):
             raise WebDAVError(f"上传 {name} 失败: HTTP {r.status_code}")
 
+    def delete(self, name: str) -> None:
+        """删除远端文件；已不存在（404）视为成功，保证删除传播幂等。"""
+        r = self._client.request("DELETE", self._url(name))
+        if r.status_code not in (200, 204, 404):
+            raise WebDAVError(f"删除远端 {name} 失败: HTTP {r.status_code}")
+
+    def list_dirs(self, path: str = "") -> list[str]:
+        """列出某目录下的子目录名（供前端目录选择器用）。目录不存在返回空列表。"""
+        r = self._client.request(
+            "PROPFIND", self._url(path),
+            headers={"Depth": "1"}, content=_PROPFIND_BODY,
+        )
+        if r.status_code == 404:
+            return []
+        if r.status_code != 207:
+            raise WebDAVError(f"PROPFIND 失败: HTTP {r.status_code}")
+        try:
+            root = ET.fromstring(r.text)
+        except ET.ParseError as e:
+            raise WebDAVError(f"远端返回了无法解析的目录数据: {e}") from e
+
+        dirs: list[str] = []
+        base = "/" + path.strip("/")
+        for resp in root.iter(f"{_DAV}response"):
+            href_el = resp.find(f"{_DAV}href")
+            prop = resp.find(f"{_DAV}propstat/{_DAV}prop")
+            if href_el is None or prop is None or not (href_el.text or "").strip():
+                continue
+            if prop.find(f"{_DAV}resourcetype/{_DAV}collection") is None:
+                continue
+            name = _basename(href_el.text.strip())
+            if name and name != _basename(base):
+                dirs.append(name)
+        return sorted(dirs)
+
     def ensure_dir(self, path: str) -> None:
         """逐级创建远端目录；已存在（405）视为成功。"""
         parts = [p for p in path.strip("/").split("/") if p]

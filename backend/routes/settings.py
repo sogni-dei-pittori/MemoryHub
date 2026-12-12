@@ -140,9 +140,12 @@ def _rebuild_services(request: Request) -> dict:
                 f"向量维度由 {previous_dim} 变为 {dim}，旧索引已备份并清空，请点击「重建索引」"
             )
     except EmbeddingError as e:
-        # A temporary outage must not wipe the existing index.
+        # A temporary outage must not wipe the existing index, but keeping an
+        # enabled-but-dead provider would cost every search a doomed API call.
+        # 换成禁用的 provider（纯内存，不写配置），下次保存设置会重新探测。
         info["embedding_probe"] = {"ok": False, "error": str(e)}
         info["warnings"].append(f"向量模型暂时不可用，检索将退回关键词模式：{e}")
+        app.state.embedder = build_embedding_provider({"provider": "none"})
     except Exception as e:  # noqa: BLE001
         info["embedding_probe"] = {"ok": False, "error": str(e)}
         info["warnings"].append(f"向量模型探测异常：{type(e).__name__}")
@@ -167,23 +170,24 @@ def put_settings(payload: SettingsPayload, request: Request, _: str = Depends(ve
     patch: dict = {}
 
     if payload.llm is not None:
-        llm = payload.llm.model_dump()
+        # exclude_unset：API 调用方只传想改的字段，未传字段保留旧值
+        llm = payload.llm.model_dump(exclude_unset=True)
         clear = llm.pop("clear_key", False)
-        if not llm["api_key"] and not clear:
+        if not llm.get("api_key") and not clear:
             llm["api_key"] = current["llm"].get("api_key", "")
         patch["llm"] = llm
 
     if payload.embedding is not None:
-        emb = payload.embedding.model_dump()
+        emb = payload.embedding.model_dump(exclude_unset=True)
         clear = emb.pop("clear_key", False)
-        if not emb["api_key"] and not clear:
+        if not emb.get("api_key") and not clear:
             emb["api_key"] = current["embedding"].get("api_key", "")
         patch["embedding"] = emb
 
     if payload.sync is not None:
-        sync = payload.sync.model_dump()
+        sync = payload.sync.model_dump(exclude_unset=True)
         clear = sync.pop("clear_key", False)
-        if not sync["password"] and not clear:
+        if not sync.get("password") and not clear:
             sync["password"] = current["sync"].get("password", "")
         patch["sync"] = sync
 

@@ -61,7 +61,8 @@ class SyncEngine:
         remote_dir = remote_dir.strip("/")
         report = {
             "ok": True, "uploaded": 0, "downloaded": 0, "deleted": 0,
-            "conflicts": 0, "skipped": 0, "errors": [], "conflict_files": [],
+            "remote_deleted": 0, "conflicts": 0, "skipped": 0,
+            "errors": [], "conflict_files": [],
         }
 
         local: dict[str, Path] = {
@@ -91,6 +92,28 @@ class SyncEngine:
             deleted_candidates = []
             snap = {k: v for k, v in snap.items() if k in remote or k not in local}
 
+        # ---- 本地删除传播（墓碑逻辑）：快照有、远端自上次同步后没变过、
+        # 本地没了 → 这是本地删除，应删掉远端，否则下次同步会“复活”。----
+        local_deleted = [n for n in snap if n in remote and n not in local]
+        if local_deleted and len(local_deleted) > max(1, len(snap) // 2):
+            report["errors"].append(
+                f"本地一次性少了 {len(local_deleted)} 个文件（超过快照的一半），"
+                "已跳过远端删除以防目录配置错误，如需删除请逐条操作"
+            )
+            local_deleted = []
+
+        remote_delete_set: set[str] = set()
+        for name in local_deleted:
+            info = snap.get(name) or {}
+            if remote[name].etag == info.get("etag"):
+                try:
+                    client.delete(f"{remote_dir}/{name}")
+                    remote_delete_set.add(name)
+                    report["remote_deleted"] += 1
+                except WebDAVError as e:
+                    report["errors"].append(f"{name}: {e}")
+            # 远端在本地删除期间又被改过：视为远端有新版本，照常下载回来
+
         # ---- 逐文件对账 ----
         for name, path in local.items():
             try:
@@ -103,7 +126,7 @@ class SyncEngine:
 
         # ---- 只远端有的新文件 ----
         for name, rf in remote.items():
-            if name in local or name in new_state:
+            if name in local or name in new_state or name in remote_delete_set:
                 continue
             try:
                 data = client.get(f"{remote_dir}/{name}")
