@@ -5,6 +5,7 @@ Run: python main.py
 from __future__ import annotations
 
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -22,16 +23,39 @@ from backend.db import Database
 from backend.embedding import build_embedding_provider
 from backend.errors import (
     RequestLoggingMiddleware,
+    SecurityHeadersMiddleware,
     register_exception_handlers,
     setup_logging,
 )
+from backend.store import NoteStore
 from backend.routes import admin as admin_route
 from backend.routes import ingest as ingest_route
 from backend.routes import notes as notes_route
 from backend.routes import search as search_route
 from backend.routes import settings as settings_route
 
-KEY_FILE = ROOT / "data" / "API_KEY.txt"
+KEY_FILE_REL = "data/API_KEY.txt"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    # 退出前把在途的后台向量化任务做完，避免写入半途而废
+    try:
+        from backend.routes.notes import _PENDING
+
+        if _PENDING:
+            import asyncio
+
+            await asyncio.gather(*list(_PENDING), return_exceptions=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 等待后台任务时出错: {e}")
+
+    # Fold the WAL back into memory.db so copying that single file is enough
+    try:
+        app.state.db.close()
+    except Exception as e:  # noqa: BLE001 - shutdown must not raise
+        print(f"[warn] 关闭数据库时出错: {e}")
 
 
 def create_app(settings: dict | None = None, db_path: str | Path | None = None) -> FastAPI:
@@ -39,11 +63,20 @@ def create_app(settings: dict | None = None, db_path: str | Path | None = None) 
     if settings is None:
         settings = settings_mod.load_settings()
 
-    app = FastAPI(title="Memory Hub", version="0.4.0", docs_url=None, redoc_url=None)
-
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    app = FastAPI(
+        title="Memory Hub",
+        version="0.4.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,   # the schema lists every route; keep it non-public
+        lifespan=lifespan,
+    )
 
     server = settings_mod.server_config()
+    # Host 白名单：局域网/穿透/公网部署时，把域名或 IP 填进 config.yaml 的 allowed_hosts
+    allowed_hosts = server.get("allowed_hosts") or ["127.0.0.1", "localhost"]
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+
     port = int(server.get("port", 8765))
     app.add_middleware(
         CORSMiddleware,
@@ -55,6 +88,7 @@ def create_app(settings: dict | None = None, db_path: str | Path | None = None) 
         allow_headers=["authorization", "content-type"],
     )
     app.add_middleware(RequestLoggingMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
     register_exception_handlers(app)
 
     app.state.settings = settings
@@ -66,10 +100,30 @@ def create_app(settings: dict | None = None, db_path: str | Path | None = None) 
     )
     db.connect()
     app.state.db = db
+    # Fold any WAL left behind by a previous crash so a plain file copy works
+    db.checkpoint("TRUNCATE")
 
-    if not db.has_fts or db.count_fts() != db.count_notes():
-        print("[warn] 全文索引与笔记不一致，正在重建…")
-        print(f"[info] {db.rebuild_fts()}")
+    # A drifted or missing FTS table must degrade to LIKE, never block startup
+    try:
+        if not db.has_fts or db.count_fts() != db.count_notes():
+            print("[info] 全文索引与笔记不一致，正在重建…")
+            print(f"[info] {db.rebuild_fts()}")
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 全文索引修复失败，搜索降级为 LIKE 匹配：{type(e).__name__}: {e}")
+        db.has_fts = False
+
+    # Markdown files are the truth; the index is rebuilt/synced from them.
+    notes_path = (
+        Path(db_path).parent / "notes" if db_path else settings_mod.notes_dir(settings)
+    )
+    store = NoteStore(notes_path, db)
+    app.state.store = store
+    try:
+        result = store.scan()
+        if any(result[k] for k in ("imported", "updated", "removed", "exported")):
+            print(f"[info] 笔记文件同步：{result}")
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 笔记文件同步失败：{type(e).__name__}: {e}")
 
     app.state.embedder = build_embedding_provider(settings["embedding"])
     app.state.classifier = build_classifier(settings["llm"])
@@ -109,9 +163,14 @@ def create_app(settings: dict | None = None, db_path: str | Path | None = None) 
     if frontend_dir.exists():
         @app.get("/")
         def index():
-            # The access key is deliberately NOT injected here: any page on
-            # another localhost port could otherwise read it.
+            # The access key itself is never injected: a page on another
+            # localhost port could read it. Only the file location is public.
             html = (frontend_dir / "index.html").read_text(encoding="utf-8")
+            try:
+                shown = settings_mod.key_file().relative_to(ROOT).as_posix()
+            except ValueError:
+                shown = KEY_FILE_REL
+            html = html.replace("{{KEY_PATH}}", shown)
             return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     return app
@@ -130,13 +189,17 @@ if __name__ == "__main__":
     port = int(server.get("port", 8765))
     key = settings["client_api_key"]
 
-    KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
-    KEY_FILE.write_text(key, encoding="utf-8")
+    try:
+        key_path = settings_mod.write_key_file(key)
+    except OSError as e:
+        key_path = settings_mod.key_file()
+        print(f"[warn] 无法写入密钥文件 {key_path}: {e}")
 
     print("=" * 66)
     print(f"  Memory Hub  ->  http://{host}:{port}")
     print(f"  访问密钥: {key}")
-    print(f"  已写入:   {KEY_FILE}")
+    print(f"  已写入:   {key_path}")
+    print(f"  直接登录: http://{host}:{port}/#k={key}")
     print(f"  其他 Agent:  Authorization: Bearer {key}")
     print("=" * 66)
 

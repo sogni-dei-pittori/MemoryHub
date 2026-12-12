@@ -1,14 +1,20 @@
 """Runtime settings store (data/settings.json) layered over config.yaml.
 
-config.yaml keeps the bootstrap defaults (server / storage / api_key).
+config.yaml keeps the bootstrap defaults (server / storage).
 Everything the user can change in the UI lives in data/settings.json so we
 never destroy the comments in config.yaml.
+
+All reads/writes go through one lock and use an atomic replace: a concurrent
+PUT must never resurrect a stale key, and a crash mid-write must not truncate
+the file.
 """
 from __future__ import annotations
 
 import json
 import os
 import secrets
+import threading
+import time
 from pathlib import Path
 
 import yaml
@@ -19,11 +25,33 @@ DATA_DIR = ROOT / "data"
 
 PLACEHOLDER_KEY = "CHANGE_ME_TO_A_RANDOM_LONG_STRING"
 
+_SETTINGS_LOCK = threading.RLock()
+
+
+class SettingsError(RuntimeError):
+    """Raised when settings.json exists but cannot be parsed."""
+
 
 def settings_file() -> Path:
     """Resolve the settings path at call time so tests can redirect it."""
     override = os.environ.get("MEMORY_HUB_SETTINGS")
     return Path(override) if override else (DATA_DIR / "settings.json")
+
+
+def key_file() -> Path:
+    """The access-key file lives next to the settings file."""
+    return settings_file().parent / "API_KEY.txt"
+
+
+def write_key_file(key: str) -> Path:
+    """Keep API_KEY.txt in sync with the key actually in use."""
+    path = key_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(key, encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
 
 DEFAULT_LLM = {
     "enabled": False,
@@ -63,95 +91,126 @@ def _read_yaml() -> dict:
 
 
 def _read_json() -> dict:
+    """Parse settings.json. A corrupt file is preserved, never silently reset."""
     path = settings_file()
     if not path.exists():
         return {}
+
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f) or {}
-    except Exception:
+        # utf-8-sig tolerates a BOM written by some editors
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError as e:
+        raise SettingsError(f"无法读取 {path.name}: {e}") from e
+
+    if not text.strip():
         return {}
+
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        backup = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
+        try:
+            path.replace(backup)
+            kept = f"已改名为 {backup.name}"
+        except OSError:
+            kept = "改名失败"
+        raise SettingsError(
+            f"{path.name} 不是合法 JSON（{e.msg}），{kept}。"
+            "请检查该文件后重启服务，避免配置被静默清空。"
+        ) from e
+
+    return data if isinstance(data, dict) else {}
 
 
 def _write_json(data: dict) -> None:
     path = settings_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
 
 
 def load_settings() -> dict:
     """Merge config.yaml defaults with the runtime settings.json overrides."""
-    y = _read_yaml()
-    j = _read_json()
+    with _SETTINGS_LOCK:
+        y = _read_yaml()
+        j = _read_json()
 
-    llm = dict(DEFAULT_LLM)
-    llm.update(_pick(y.get("llm") or {}, DEFAULT_LLM))
-    llm.update(_pick(j.get("llm") or {}, DEFAULT_LLM))
-    # Legacy config.yaml had no "enabled" flag: treat a filled key as enabled
-    if "enabled" not in (j.get("llm") or {}) and "enabled" not in (y.get("llm") or {}):
-        llm["enabled"] = bool(str(llm.get("api_key") or "").strip())
+        llm = dict(DEFAULT_LLM)
+        llm.update(_pick(y.get("llm") or {}, DEFAULT_LLM))
+        llm.update(_pick(j.get("llm") or {}, DEFAULT_LLM))
+        # Legacy config.yaml had no "enabled" flag: treat a filled key as enabled
+        if "enabled" not in (j.get("llm") or {}) and "enabled" not in (y.get("llm") or {}):
+            llm["enabled"] = bool(str(llm.get("api_key") or "").strip())
 
-    emb = dict(DEFAULT_EMBEDDING)
-    emb.update(_pick(y.get("embedding") or {}, DEFAULT_EMBEDDING))
-    emb.update(_pick(j.get("embedding") or {}, DEFAULT_EMBEDDING))
-    if str(emb.get("provider") or "") == "":
-        emb["provider"] = "none"
+        emb = dict(DEFAULT_EMBEDDING)
+        emb.update(_pick(y.get("embedding") or {}, DEFAULT_EMBEDDING))
+        emb.update(_pick(j.get("embedding") or {}, DEFAULT_EMBEDDING))
+        if str(emb.get("provider") or "") == "":
+            emb["provider"] = "none"
 
-    client_key = str(j.get("client_api_key") or "").strip()
-    if not client_key or client_key == PLACEHOLDER_KEY:
-        # A single source of truth: settings.json. Never resurrect the
-        # placeholder that used to live in config.yaml.
-        client_key = "mk_" + secrets.token_urlsafe(32)
+        client_key = str(j.get("client_api_key") or "").strip()
+        if not client_key or client_key == PLACEHOLDER_KEY:
+            # A single source of truth: settings.json. Never resurrect the
+            # placeholder that used to live in config.yaml.
+            client_key = "mk_" + secrets.token_urlsafe(32)
 
-    settings = {
-        "llm": llm,
-        "embedding": emb,
-        "client_api_key": client_key,
-    }
+        settings = {
+            "llm": llm,
+            "embedding": emb,
+            "client_api_key": client_key,
+        }
 
-    # Persist so the generated key stays stable across restarts
-    if j.get("client_api_key") != client_key:
-        stored = dict(j)
-        stored["client_api_key"] = client_key
-        _write_json(stored)
+        # Persist so a generated key stays stable across restarts
+        if j.get("client_api_key") != client_key:
+            stored = dict(j)
+            stored["client_api_key"] = client_key
+            _write_json(stored)
 
-    return settings
+        return settings
 
 
 def save_settings(patch: dict) -> dict:
-    """Persist a partial patch and return the merged settings."""
-    current = load_settings()
+    """Persist a partial patch and return the merged settings.
 
-    if isinstance(patch.get("llm"), dict):
-        current["llm"].update(_pick(patch["llm"], DEFAULT_LLM))
-    if isinstance(patch.get("embedding"), dict):
-        current["embedding"].update(_pick(patch["embedding"], DEFAULT_EMBEDDING))
-    if isinstance(patch.get("client_api_key"), str) and patch["client_api_key"].strip():
-        current["client_api_key"] = patch["client_api_key"].strip()
+    Serialised with a re-entrant lock: two concurrent PUTs must not both read
+    the old value and write it back, which would drop one rotation.
+    """
+    with _SETTINGS_LOCK:
+        current = load_settings()
 
-    # Normalise types
-    current["llm"]["enabled"] = bool(current["llm"].get("enabled"))
-    current["llm"]["base_url"] = str(current["llm"].get("base_url") or "").strip()
-    current["llm"]["model"] = str(current["llm"].get("model") or "").strip()
-    current["llm"]["api_key"] = str(current["llm"].get("api_key") or "").strip()
-    current["llm"]["provider"] = str(current["llm"].get("provider") or "custom").strip()
+        if isinstance(patch.get("llm"), dict):
+            current["llm"].update(_pick(patch["llm"], DEFAULT_LLM))
+        if isinstance(patch.get("embedding"), dict):
+            current["embedding"].update(_pick(patch["embedding"], DEFAULT_EMBEDDING))
+        if isinstance(patch.get("client_api_key"), str) and patch["client_api_key"].strip():
+            current["client_api_key"] = patch["client_api_key"].strip()
 
-    current["embedding"]["base_url"] = str(current["embedding"].get("base_url") or "").strip()
-    current["embedding"]["model"] = str(current["embedding"].get("model") or "").strip()
-    current["embedding"]["api_key"] = str(current["embedding"].get("api_key") or "").strip()
-    current["embedding"]["provider"] = str(current["embedding"].get("provider") or "none").strip()
-    try:
-        current["embedding"]["dim"] = int(current["embedding"].get("dim") or 0)
-    except (TypeError, ValueError):
-        current["embedding"]["dim"] = 0
+        # Normalise types
+        current["llm"]["enabled"] = bool(current["llm"].get("enabled"))
+        current["llm"]["base_url"] = str(current["llm"].get("base_url") or "").strip()
+        current["llm"]["model"] = str(current["llm"].get("model") or "").strip()
+        current["llm"]["api_key"] = str(current["llm"].get("api_key") or "").strip()
+        current["llm"]["provider"] = str(current["llm"].get("provider") or "custom").strip()
 
-    _write_json({
-        "llm": current["llm"],
-        "embedding": current["embedding"],
-        "client_api_key": current["client_api_key"],
-    })
-    return current
+        current["embedding"]["base_url"] = str(current["embedding"].get("base_url") or "").strip()
+        current["embedding"]["model"] = str(current["embedding"].get("model") or "").strip()
+        current["embedding"]["api_key"] = str(current["embedding"].get("api_key") or "").strip()
+        current["embedding"]["provider"] = str(current["embedding"].get("provider") or "none").strip()
+        try:
+            current["embedding"]["dim"] = int(current["embedding"].get("dim") or 0)
+        except (TypeError, ValueError):
+            current["embedding"]["dim"] = 0
+
+        _write_json({
+            "llm": current["llm"],
+            "embedding": current["embedding"],
+            "client_api_key": current["client_api_key"],
+        })
+        return current
 
 
 def db_path(settings: dict | None = None) -> Path:
@@ -161,6 +220,17 @@ def db_path(settings: dict | None = None) -> Path:
     if not p.is_absolute():
         p = ROOT / p
     p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def notes_dir(settings: dict | None = None) -> Path:
+    """Markdown files live here; this directory is what gets synced."""
+    y = _read_yaml()
+    rel = (y.get("storage") or {}).get("notes_dir") or "data/notes"
+    p = Path(rel)
+    if not p.is_absolute():
+        p = ROOT / p
+    p.mkdir(parents=True, exist_ok=True)
     return p
 
 

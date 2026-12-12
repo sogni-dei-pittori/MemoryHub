@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 import time
 from typing import Literal
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -11,12 +12,33 @@ from pydantic import BaseModel, Field
 from ..ai.classifier import ClassifierError, RuleBasedClassifier, build_classifier
 from ..auth import verify_api_key
 from ..embedding import EmbeddingError, build_embedding_provider
-from ..settings import save_settings
+from ..settings import save_settings, write_key_file
 
 router = APIRouter(prefix="/v1/settings", tags=["settings"])
 
 _REINDEX_LOCK = threading.Lock()
 PROBE_TIMEOUT = 6.0
+
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
+_BLOCKED_HOSTS = {"169.254.169.254", "0.0.0.0", "metadata.google.internal"}
+
+
+def _host_of(url: str) -> str:
+    try:
+        return (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _is_loopback(url: str) -> bool:
+    return _host_of(url) in _LOOPBACK_HOSTS
+
+
+def _blocked_target(url: str) -> str | None:
+    host = _host_of(url)
+    if host in _BLOCKED_HOSTS or host.startswith("169.254."):
+        return "该地址属于链路本地或云元数据地址，已拒绝"
+    return None
 
 
 class LLMConfig(BaseModel):
@@ -154,6 +176,11 @@ def put_settings(payload: SettingsPayload, request: Request, _: str = Depends(ve
     app.state.settings = save_settings(patch)
     # Keep the auth layer in sync, otherwise a rotated key stays valid forever.
     app.state.api_key = app.state.settings["client_api_key"]
+    # ...and keep API_KEY.txt in sync, otherwise the UI points at a dead key.
+    try:
+        write_key_file(app.state.api_key)
+    except OSError as e:
+        print(f"[warn] 无法更新 API_KEY.txt: {e}")
 
     info = _rebuild_services(request)
     return {
@@ -166,16 +193,33 @@ def put_settings(payload: SettingsPayload, request: Request, _: str = Depends(ve
 
 @router.post("/test")
 def test_connection(payload: TestPayload, request: Request, _: str = Depends(verify_api_key)):
-    """Test credentials without saving them."""
+    """Test credentials without saving them.
+
+    The saved upstream key is never reused here: otherwise anyone holding the
+    client key could point base_url at their own server and receive the paid
+    upstream credential.
+    """
     started = time.time()
     settings = request.app.state.settings
+    saved = settings["llm"] if payload.target == "llm" else settings["embedding"]
+    target_url = payload.base_url or str(saved.get("base_url") or "")
+
+    blocked = _blocked_target(target_url)
+    if blocked:
+        return {"ok": False, "message": blocked}
+
+    # An empty key is only acceptable against a local model (Ollama / LM Studio)
+    if not payload.api_key and not _is_loopback(target_url):
+        return {
+            "ok": False,
+            "message": "请填入 API Key 再测试（不会使用已保存的密钥）",
+        }
 
     if payload.target == "llm":
         cfg = dict(settings["llm"])
+        cfg["api_key"] = payload.api_key
         if payload.base_url:
             cfg["base_url"] = payload.base_url
-        if payload.api_key:
-            cfg["api_key"] = payload.api_key
         if payload.model:
             cfg["model"] = payload.model
         cfg["enabled"] = True
@@ -200,10 +244,9 @@ def test_connection(payload: TestPayload, request: Request, _: str = Depends(ver
             return {"ok": False, "message": f"{type(e).__name__}: {e}"}
 
     cfg = dict(settings["embedding"])
+    cfg["api_key"] = payload.api_key
     if payload.base_url:
         cfg["base_url"] = payload.base_url
-    if payload.api_key:
-        cfg["api_key"] = payload.api_key
     if payload.model:
         cfg["model"] = payload.model
     if cfg.get("provider") in (None, "", "none"):
@@ -229,20 +272,31 @@ def test_connection(payload: TestPayload, request: Request, _: str = Depends(ver
         return {"ok": False, "message": f"{type(e).__name__}: {e}"}
 
 
-@router.post("/reindex")
-def reindex(request: Request, _: str = Depends(verify_api_key)):
-    """Re-embed every note with the currently configured model."""
-    app = request.app
-    if not _REINDEX_LOCK.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail="已有重建任务在运行，请稍候")
+_REINDEX_STATE: dict = {
+    "running": False,
+    "done": 0,
+    "total": 0,
+    "failed": 0,
+    "message": "",
+    "started_at": None,
+    "finished_at": None,
+}
 
+REINDEX_BATCH = 32
+
+
+def _run_reindex(app) -> None:
+    """Batch re-embedding in a background thread; the HTTP call returns at once."""
     try:
         if not app.state.embedder.enabled:
-            return {"ok": False, "message": "向量检索未启用，无需重建", "total": 0, "success": 0, "failed": 0}
+            _REINDEX_STATE.update(running=False, message="向量检索未启用，无需重建")
+            return
 
         notes = app.state.db.all_notes()
+        _REINDEX_STATE.update(total=len(notes), done=0, failed=0)
         if not notes:
-            return {"ok": True, "message": "没有笔记需要索引", "total": 0, "success": 0, "failed": 0}
+            _REINDEX_STATE.update(running=False, message="没有笔记需要索引")
+            return
 
         try:
             dim = app.state.embedder.probe(timeout=PROBE_TIMEOUT)
@@ -250,30 +304,78 @@ def reindex(request: Request, _: str = Depends(verify_api_key)):
             app.state.settings["embedding"]["dim"] = dim
             save_settings({"embedding": app.state.settings["embedding"]})
         except EmbeddingError as e:
-            return {"ok": False, "message": f"向量模型不可用：{e}", "total": len(notes), "success": 0, "failed": 0}
+            _REINDEX_STATE.update(running=False, message=f"向量模型不可用：{e}")
+            return
 
-        success, failed = 0, 0
         first_error = ""
-        for note in notes:
-            try:
-                vec = app.state.embedder.embed_one(f"{note['title']}\n{note['content']}"[:2000])
-                app.state.db.upsert_embedding(note["id"], vec)
-                success += 1
-            except Exception as e:  # noqa: BLE001 - keep going for the rest
-                failed += 1
-                if not first_error:
-                    first_error = f"{type(e).__name__}: {e}"
+        for start in range(0, len(notes), REINDEX_BATCH):
+            chunk = notes[start:start + REINDEX_BATCH]
+            texts = [f"{n['title']}\n{n['content']}"[:2000] for n in chunk]
 
-        message = f"已索引 {success}/{len(notes)} 条"
-        if failed:
-            message += f"，{failed} 条失败（{first_error}）"
-        return {
-            "ok": failed == 0,
-            "message": message,
-            "total": len(notes),
-            "success": success,
-            "failed": failed,
-            "dim": app.state.db.vec_dim,
-        }
-    finally:
-        _REINDEX_LOCK.release()
+            vectors: list = []
+            try:
+                vectors = app.state.embedder.embed(texts)
+            except Exception:  # noqa: BLE001 - 有些接口不支持批量，退化为逐条
+                vectors = []
+            if len(vectors) != len(chunk):
+                vectors = []
+                for text in texts:
+                    try:
+                        vectors.append(app.state.embedder.embed_one(text))
+                    except Exception as e:  # noqa: BLE001
+                        vectors.append(None)
+                        if not first_error:
+                            first_error = f"{type(e).__name__}: {e}"
+
+            for note, vec in zip(chunk, vectors):
+                if not vec:
+                    _REINDEX_STATE["failed"] += 1
+                    continue
+                try:
+                    app.state.db.upsert_embedding(note["id"], vec)
+                    _REINDEX_STATE["done"] += 1
+                except Exception as e:  # noqa: BLE001
+                    _REINDEX_STATE["failed"] += 1
+                    if not first_error:
+                        first_error = f"{type(e).__name__}: {e}"
+
+        message = f"已索引 {_REINDEX_STATE['done']}/{len(notes)} 条"
+        if _REINDEX_STATE["failed"]:
+            message += f"，{_REINDEX_STATE['failed']} 条失败（{first_error}）"
+        _REINDEX_STATE.update(running=False, message=message, finished_at=time.time())
+    except Exception as e:  # noqa: BLE001 - 后台线程不能静默死掉
+        _REINDEX_STATE.update(
+            running=False, message=f"重建失败：{type(e).__name__}: {e}", finished_at=time.time()
+        )
+
+
+@router.post("/reindex")
+def reindex(request: Request, _: str = Depends(verify_api_key)):
+    """启动后台重建，立即返回；进度用 GET /reindex/status 查询。"""
+    app = request.app
+    with _REINDEX_LOCK:
+        if _REINDEX_STATE["running"]:
+            raise HTTPException(status_code=409, detail="已有重建任务在运行，请稍候")
+        if not app.state.embedder.enabled:
+            return {"ok": False, "message": "向量检索未启用，无需重建", "total": 0, "success": 0, "failed": 0}
+        _REINDEX_STATE.update(
+            running=True,
+            done=0,
+            total=app.state.db.count_notes(),
+            failed=0,
+            message="重建中…",
+            started_at=time.time(),
+            finished_at=None,
+        )
+
+    threading.Thread(target=_run_reindex, args=(app,), daemon=True).start()
+    return {
+        "ok": True,
+        "message": "已开始重建，进度见 /v1/settings/reindex/status",
+        "status_url": "/v1/settings/reindex/status",
+    }
+
+
+@router.get("/reindex/status")
+def reindex_status(_: str = Depends(verify_api_key)):
+    return dict(_REINDEX_STATE)

@@ -7,6 +7,7 @@ busy_timeout absorbs the remaining contention with other processes.
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -25,7 +26,9 @@ CREATE TABLE IF NOT EXISTS notes (
     tags       TEXT NOT NULL DEFAULT '[]',
     source     TEXT NOT NULL DEFAULT 'manual',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    path       TEXT NOT NULL DEFAULT '',
+    content_hash TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS meta (
@@ -76,6 +79,9 @@ class Database:
             conn.enable_load_extension(False)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA journal_mode=WAL")
+            # Keep the main .db current instead of letting the WAL grow to MBs;
+            # copying memory.db alone must not produce an empty database.
+            conn.execute("PRAGMA wal_autocheckpoint=100")
             conn.execute("PRAGMA busy_timeout=5000")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.executescript(SCHEMA_SQL)
@@ -88,13 +94,46 @@ class Database:
         with self._init_lock:
             if self._initialized:
                 return
+            self._ensure_columns(conn)
             self._sync_fts_table(conn)
             self._sync_vec_table(conn)
             self._initialized = True
 
+    def _ensure_columns(self, conn: sqlite3.Connection) -> None:
+        """Add columns that older databases are missing.
+
+        Without this, an old file opens fine and only fails on the first write.
+        """
+        wanted = {
+            "title": "TEXT NOT NULL DEFAULT ''",
+            "content": "TEXT NOT NULL DEFAULT ''",
+            "summary": "TEXT NOT NULL DEFAULT ''",
+            "category": "TEXT NOT NULL DEFAULT 'inbox'",
+            "tags": "TEXT NOT NULL DEFAULT '[]'",
+            "source": "TEXT NOT NULL DEFAULT 'manual'",
+            "created_at": "TEXT NOT NULL DEFAULT ''",
+            "updated_at": "TEXT NOT NULL DEFAULT ''",
+            "path": "TEXT NOT NULL DEFAULT ''",
+            "content_hash": "TEXT NOT NULL DEFAULT ''",
+        }
+        existing = {r["name"] for r in conn.execute("PRAGMA table_info(notes)").fetchall()}
+        for name, ddl in wanted.items():
+            if name not in existing:
+                print(f"[info] 迁移：notes 表补列 {name}")
+                conn.execute(f"ALTER TABLE notes ADD COLUMN {name} {ddl}")
+        conn.commit()
+
+    def _fts_exists(self, conn: sqlite3.Connection) -> bool:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes_fts'"
+        ).fetchone()
+        return row is not None
+
     def _sync_fts_table(self, conn: sqlite3.Connection) -> None:
         row = conn.execute("SELECT value FROM meta WHERE key='fts_schema'").fetchone()
-        if row and row["value"] == FTS_SCHEMA_VERSION:
+        # The version marker alone is not proof: the table may have been dropped
+        # manually or by a failed migration, and then every query would 500.
+        if row and row["value"] == FTS_SCHEMA_VERSION and self._fts_exists(conn):
             self.has_fts = True
             return
 
@@ -148,7 +187,8 @@ class Database:
         """Repair index drift: every note must have exactly one FTS row."""
         conn = self.connect()
         with self._write_lock, conn:
-            if not self.has_fts:
+            if not self.has_fts or not self._fts_exists(conn):
+                self.has_fts = False
                 self._sync_fts_table(conn)
                 if not self.has_fts:
                     return {"ok": False, "message": "全文索引不可用", "notes": self.count_notes(), "fts": 0, "missing": 0}
@@ -207,6 +247,17 @@ class Database:
 
     # ------------------------------------------------------------------- CRUD
 
+    @staticmethod
+    def _passive_checkpoint(conn: sqlite3.Connection) -> None:
+        """Fold committed WAL frames into memory.db without blocking readers.
+
+        Cheap enough to run after each write; keeps a plain file copy usable.
+        """
+        try:
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except sqlite3.Error:
+            pass
+
     def create_note(self, title: str, content: str, summary: str,
                     category: str, tags: list[str], source: str = "manual") -> dict:
         conn = self.connect()
@@ -225,11 +276,86 @@ class Database:
                     " VALUES (?,?,?,?,?,?)",
                     (note_id, title, content, summary, category, tags_json),
                 )
+        self._passive_checkpoint(conn)
         return self.get_note(note_id)
 
     def get_note(self, note_id: int) -> dict | None:
         row = self.connect().execute("SELECT * FROM notes WHERE id=?", (note_id,)).fetchone()
         return dict(row) if row else None
+
+    # ---- index maintenance (Markdown files are the source of truth) ----
+
+    def max_note_id(self) -> int:
+        row = self.connect().execute("SELECT MAX(id) AS m FROM notes").fetchone()
+        return int(row["m"] or 0) if row else 0
+
+    def insert_note(self, note: dict) -> dict:
+        """Insert with an explicit id, used when importing Markdown files."""
+        conn = self.connect()
+        tags_json = json.dumps(note.get("tags") or [], ensure_ascii=False)
+        with self._write_lock, conn:
+            conn.execute(
+                "INSERT INTO notes (id, title, content, summary, category, tags, source,"
+                " created_at, updated_at, path, content_hash)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    int(note["id"]),
+                    note.get("title") or "",
+                    note.get("content") or "",
+                    note.get("summary") or "",
+                    note.get("category") or "inbox",
+                    tags_json,
+                    note.get("source") or "manual",
+                    note.get("created_at") or utc_now(),
+                    note.get("updated_at") or utc_now(),
+                    note.get("path") or "",
+                    note.get("content_hash") or "",
+                ),
+            )
+            if self.has_fts:
+                conn.execute("DELETE FROM notes_fts WHERE rowid=?", (int(note["id"]),))
+                conn.execute(
+                    "INSERT INTO notes_fts (rowid, title, content, summary, category, tags)"
+                    " VALUES (?,?,?,?,?,?)",
+                    (int(note["id"]), note.get("title") or "", note.get("content") or "",
+                     note.get("summary") or "", note.get("category") or "inbox", tags_json),
+                )
+        self._passive_checkpoint(conn)
+        return self.get_note(int(note["id"]))
+
+    def set_note_path(self, note_id: int, path: str, content_hash: str) -> None:
+        conn = self.connect()
+        with self._write_lock, conn:
+            conn.execute(
+                "UPDATE notes SET path=?, content_hash=? WHERE id=?",
+                (path, content_hash, note_id),
+            )
+        self._passive_checkpoint(conn)
+
+    def delete_index_only(self, note_id: int) -> bool:
+        conn = self.connect()
+        with self._write_lock, conn:
+            if self._vec_table_exists(conn):
+                conn.execute("DELETE FROM notes_vec WHERE note_id=?", (note_id,))
+            if self.has_fts:
+                conn.execute("DELETE FROM notes_fts WHERE rowid=?", (note_id,))
+            cur = conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
+        self._passive_checkpoint(conn)
+        return cur.rowcount > 0
+
+    def all_full(self) -> list[dict]:
+        rows = self.connect().execute("SELECT * FROM notes ORDER BY id").fetchall()
+        return [dict(r) for r in rows]
+
+    def clear_all(self) -> None:
+        conn = self.connect()
+        with self._write_lock, conn:
+            if self._vec_table_exists(conn):
+                conn.execute("DELETE FROM notes_vec")
+            if self.has_fts:
+                conn.execute("DELETE FROM notes_fts")
+            conn.execute("DELETE FROM notes")
+        self._passive_checkpoint(conn)
 
     def update_note(self, note_id: int, **fields) -> dict | None:
         allowed = {"title", "content", "summary", "category", "tags", "source"}
@@ -261,6 +387,7 @@ class Database:
                     " VALUES (?,?,?,?,?,?)",
                     (note_id, note["title"], note["content"], note["summary"], note["category"], note["tags"]),
                 )
+        self._passive_checkpoint(conn)
         return self.get_note(note_id)
 
     def delete_note(self, note_id: int) -> bool:
@@ -271,6 +398,7 @@ class Database:
             if self.has_fts:
                 conn.execute("DELETE FROM notes_fts WHERE rowid=?", (note_id,))
             cur = conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
+        self._passive_checkpoint(conn)
         return cur.rowcount > 0
 
     # ------------------------------------------------------------------ query
@@ -281,13 +409,19 @@ class Database:
         limit = max(1, min(int(limit), 500))
         offset = max(0, int(offset))
 
-        sql = "SELECT n.* FROM notes n"
+        sql = (
+            "SELECT n.id, n.title, substr(n.content, 1, 200) AS content,"
+            " n.summary, n.category, n.tags, n.source, n.created_at, n.updated_at,"
+            " n.path, n.content_hash FROM notes n"
+        )
         conds, args = [], []
         if category:
             conds.append("n.category = ?")
             args.append(category)
         if tag:
-            conds.append("EXISTS (SELECT 1 FROM json_each(n.tags) WHERE json_each.value = ?)")
+            conds.append("EXISTS (SELECT 1 FROM json_each("
+                         "CASE WHEN n.tags IS NULL OR n.tags = '' THEN '[]' ELSE n.tags END)"
+                         " WHERE json_each.value = ?)")
             args.append(tag)
         if conds:
             sql += " WHERE " + " AND ".join(conds)
@@ -308,7 +442,9 @@ class Database:
             sql += " AND n.category = ?"
             args.append(category)
         if tag:
-            sql += " AND EXISTS (SELECT 1 FROM json_each(n.tags) WHERE json_each.value = ?)"
+            sql += (" AND EXISTS (SELECT 1 FROM json_each("
+                    "CASE WHEN n.tags IS NULL OR n.tags = '' THEN '[]' ELSE n.tags END)"
+                    " WHERE json_each.value = ?)")
             args.append(tag)
         return {r["id"]: dict(r) for r in conn.execute(sql, args).fetchall()}
 
@@ -318,8 +454,21 @@ class Database:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def count_notes(self) -> int:
-        row = self.connect().execute("SELECT COUNT(*) AS c FROM notes").fetchone()
+    def count_notes(self, category: str | None = None, tag: str | None = None) -> int:
+        """Count notes with the same filters the list endpoint applies."""
+        sql = "SELECT COUNT(*) AS c FROM notes n"
+        conds, args = [], []
+        if category:
+            conds.append("n.category = ?")
+            args.append(category)
+        if tag:
+            conds.append("EXISTS (SELECT 1 FROM json_each("
+                         "CASE WHEN n.tags IS NULL OR n.tags = '' THEN '[]' ELSE n.tags END)"
+                         " WHERE json_each.value = ?)")
+            args.append(tag)
+        if conds:
+            sql += " WHERE " + " AND ".join(conds)
+        row = self.connect().execute(sql, args).fetchone()
         return int(row["c"]) if row else 0
 
     def count_fts(self) -> int:
@@ -430,9 +579,11 @@ class Database:
         try:
             backup_dir = Path(self.db_path).parent / "backups"
             backup_dir.mkdir(parents=True, exist_ok=True)
-            dest = backup_dir / f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}.db"
-            if dest.exists():
-                return dest
+            # A random suffix keeps two backups in the same second distinct;
+            # returning an existing path would report ok for stale content.
+            dest = backup_dir / (
+                f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}.db"
+            )
             conn.execute("VACUUM INTO ?", (str(dest),))
             print(f"[info] 已自动备份到 {dest}")
             return dest
@@ -440,9 +591,29 @@ class Database:
             print(f"[warn] 自动备份失败: {e}")
             return None
 
+    def checkpoint(self, mode: str = "TRUNCATE") -> None:
+        """Fold the WAL back into the main database file.
+
+        Without this the .db stays at 4096 bytes while all rows live in
+        -wal, so copying memory.db alone yields an unreadable database.
+        """
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=5.0)
+            try:
+                conn.execute(f"PRAGMA wal_checkpoint({mode})")
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            print(f"[warn] WAL checkpoint 失败: {e}")
+
     def backup(self, prefix: str = "manual") -> Path:
         conn = self.connect()
         with self._write_lock:
+            # Fold the WAL first so the snapshot is taken from a settled file
+            try:
+                conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            except sqlite3.Error:
+                pass
             dest = self._backup_locked(conn, prefix=prefix)
         if dest is None:
             raise RuntimeError("备份失败，详见服务日志")
@@ -455,5 +626,11 @@ class Database:
     def close(self):
         conn = getattr(self._local, "conn", None)
         if conn is not None:
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
             conn.close()
             self._local.conn = None
+        # One fresh connection is enough: the WAL is per-database
+        self.checkpoint("TRUNCATE")

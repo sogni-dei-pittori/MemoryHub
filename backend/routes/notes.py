@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import asyncio
-import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
 from ..auth import verify_api_key
 from ..models import NoteCreate, NoteUpdate
+from ..tags import parse_tags
 
 router = APIRouter(prefix="/v1/notes", tags=["notes"])
 
@@ -21,15 +21,6 @@ def spawn(coro) -> None:
     task = asyncio.create_task(coro)
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)
-
-
-def parse_tags(tags_raw) -> list[str]:
-    if isinstance(tags_raw, list):
-        return tags_raw
-    try:
-        return json.loads(tags_raw)
-    except (json.JSONDecodeError, TypeError):
-        return []
 
 
 async def _background_embed(app, note_id: int, text: str) -> None:
@@ -55,7 +46,8 @@ def list_notes(
 ):
     db = request.app.state.db
     rows = db.list_notes(category=category, tag=tag, limit=limit, offset=offset)
-    response.headers["X-Total-Count"] = str(db.count_notes())
+    # Same filters as the page, otherwise the client cannot tell when to stop
+    response.headers["X-Total-Count"] = str(db.count_notes(category=category, tag=tag))
     return [{**r, "tags": parse_tags(r.get("tags"))} for r in rows]
 
 
@@ -66,7 +58,9 @@ async def create_note(
     _: str = Depends(verify_api_key),
 ):
     app = request.app
-    note = app.state.db.create_note(
+    # SQLite 是阻塞调用，放到线程池里，别卡住事件循环
+    note = await run_in_threadpool(
+        app.state.store.create,
         title=body.title,
         content=body.content,
         summary=body.summary,
@@ -100,7 +94,7 @@ async def update_note(
 ):
     app = request.app
     fields = {k: v for k, v in body.model_dump().items() if v is not None}
-    note = app.state.db.update_note(note_id, **fields)
+    note = await run_in_threadpool(app.state.store.update, note_id, **fields)
     if not note:
         raise HTTPException(status_code=404, detail="笔记不存在")
     if app.state.embedder.enabled and ("content" in fields or "title" in fields):
@@ -109,11 +103,12 @@ async def update_note(
 
 
 @router.delete("/{note_id}")
-def delete_note(
+async def delete_note(
     note_id: int,
     request: Request,
     _: str = Depends(verify_api_key),
 ):
-    if not request.app.state.db.delete_note(note_id):
+    ok = await run_in_threadpool(request.app.state.store.delete, note_id)
+    if not ok:
         raise HTTPException(status_code=404, detail="笔记不存在")
     return {"deleted": note_id}

@@ -1,13 +1,24 @@
 # Memory Hub 启动配置
-# AI 相关设置（厂商 / 地址 / 模型 / Key）请在网页左侧「⚙️ AI 设置」里修改，
+# AI 相关设置（厂商 / 地址 / 模型 / Key）请在网页左侧「⚙️ AI 设置」里改，
 # 会保存到 data/settings.json，改完立即生效，无需重启。
 #
 # 访问密钥同样保存在 data/settings.json，并在启动时写入 data/API_KEY.txt。
-# 这里不再保留密钥，避免出现「配置文件里那枚已经失效的钥匙」。
 
 server:
-  host: 127.0.0.1
+  host: 127.0.0.1        # 只允许本机访问；要让局域网访问改成 0.0.0.0
   port: 8765
 
+  # Host 白名单。远程访问必须把实际访问用的域名或 IP 填进来，否则返回 400。
+  # 例：["127.0.0.1", "localhost", "192.168.1.20", "notes.example.com"]
+  allowed_hosts:
+    - 127.0.0.1
+    - localhost
+
+  # 如果通过公网域名访问，把完整 origin 填上用于 CORS：
+  # public_origin: "https://notes.example.com"
+
 storage:
+  # Markdown 文件是真相源，可以整个目录放进坚果云 / OneDrive / Syncthing 做多端同步
+  notes_dir: "data/notes"
+  # SQLite 只是索引，删掉也能从 notes 目录重建
   db_path: "data/memory.db"

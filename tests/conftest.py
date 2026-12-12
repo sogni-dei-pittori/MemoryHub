@@ -40,6 +40,18 @@ def client(app):
         yield c
 
 
+@pytest.fixture(autouse=True)
+def reset_auth_throttle():
+    """Rate-limit state is process-wide; keep tests independent."""
+    from backend import auth as auth_mod
+
+    auth_mod._FAILURES.clear()
+    auth_mod._BLOCKED_UNTIL.clear()
+    yield
+    auth_mod._FAILURES.clear()
+    auth_mod._BLOCKED_UNTIL.clear()
+
+
 @pytest.fixture()
 def auth():
     return {"Authorization": f"Bearer {TEST_KEY}"}

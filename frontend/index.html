@@ -38,6 +38,11 @@
     --ease: cubic-bezier(.22,.61,.36,1);
     --fast: 140ms var(--ease);
     --slow: 320ms var(--ease);
+
+    /* 可通过拖拽分隔条调整 */
+    --sidebar-w: 318px;
+    /* 卡片列宽，可通过右下角拖拽调整 */
+    --card-min: 288px;
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -90,13 +95,90 @@
 
   /* ============ 侧栏 ============ */
   .sidebar {
-    width: 318px; flex: 0 0 318px;
+    width: var(--sidebar-w); flex: 0 0 var(--sidebar-w);
     display: flex; flex-direction: column; gap: 12px;
     padding: 16px 14px 12px;
     background: linear-gradient(180deg, #101319 0%, #0d0f14 100%);
     border-right: 1px solid var(--line-soft);
     overflow-y: auto; overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
   }
+
+  /* 关键：禁止压缩。否则空间不足时各区块会被压扁，
+     .sect 的 overflow:hidden 会把内容直接裁掉，滚也滚不到。 */
+  .sidebar > * { flex-shrink: 0; }
+
+  /* AI 设置内容较长时，在面板内部滚动，其余区块仍然可见 */
+  #sectAi .sect-body {
+    max-height: min(44vh, 430px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+  #sectAi .sect-body::-webkit-scrollbar { width: 6px; }
+  #sectAi .sect-body::-webkit-scrollbar-thumb { background: #2f3542; border-radius: 3px; }
+
+  /* 面板内滚动时，保存按钮始终贴在底部可见 */
+  #sectAi .sect-actions {
+    position: sticky; bottom: -11px;
+    margin: 0 -11px -11px; padding: 10px 11px 12px;
+    background: linear-gradient(180deg, rgba(23,26,33,0) 0%, #171a21 38%);
+  }
+
+  /* 分类列表过长时自己滚动，底部的快捷键提示不会被顶出屏幕 */
+  .category-list {
+    min-height: 72px;
+    max-height: 30vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+
+  /* ============ 可拖拽分隔条 ============ */
+  .resizer {
+    position: absolute; top: 0; bottom: 0; left: var(--sidebar-w);
+    width: 10px; height: 100%;
+    background: none; border: none; padding: 0;
+    cursor: col-resize; z-index: 70; touch-action: none;
+  }
+  .resizer::before {
+    content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px;
+    background: var(--line-soft);
+    transition: background var(--fast), width var(--fast);
+  }
+  .resizer:hover::before,
+  .resizer:focus-visible::before,
+  .resizer.dragging::before { background: var(--brass); width: 3px; }
+  .resizer:focus-visible { outline: none; }
+  .resizer::after {
+    content: ""; position: absolute; top: 50%; left: 3px;
+    width: 3px; height: 34px; transform: translateY(-50%);
+    border-radius: 2px;
+    background: repeating-linear-gradient(
+      180deg, var(--muted) 0 3px, transparent 3px 6px);
+    opacity: 0; transition: opacity var(--fast);
+  }
+  .resizer:hover::after,
+  .resizer:focus-visible::after,
+  .resizer.dragging::after { opacity: .55; }
+
+  body.resizing { cursor: col-resize; user-select: none; }
+  body.resizing * { cursor: col-resize !important; }
+  body.col-resizing { cursor: ew-resize; user-select: none; }
+  body.col-resizing * { cursor: ew-resize !important; }
+
+  .resize-badge {
+    position: absolute; top: 12px; left: var(--sidebar-w);
+    transform: translateX(-50%);
+    padding: 3px 8px; border-radius: 4px;
+    font-family: var(--font-mono); font-size: 10px; letter-spacing: .4px;
+    color: #17120a; background: var(--brass);
+    opacity: 0; pointer-events: none;
+    transition: opacity var(--fast);
+    z-index: 80; white-space: nowrap;
+  }
+  .resize-badge.show { opacity: 1; }
 
   .brand { display: flex; align-items: center; gap: 10px; padding: 2px 2px 4px; }
   .brand-mark {
@@ -123,6 +205,65 @@
     white-space: nowrap; transition: color var(--fast), border-color var(--fast);
   }
   .mode-chip.live { color: var(--brass); border-color: rgba(216,166,87,.45); }
+
+  /* 当前生效配置摘要 */
+  .active-config {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 9px 11px;
+    border: 1px solid var(--line-soft); border-radius: var(--r);
+    background: rgba(23,26,33,.55);
+  }
+  .ac-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .ac-key {
+    flex: 0 0 34px;
+    font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .8px;
+    text-transform: uppercase; color: var(--muted);
+  }
+  .ac-val {
+    flex: 1; min-width: 0;
+    font-size: 11.5px; color: var(--paper-dim);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ac-val.on { color: var(--signal); }
+  .ac-val.warn { color: var(--brass); }
+  .ac-val.off { color: var(--muted); }
+
+  .key-state {
+    font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .3px;
+    color: var(--muted); margin-top: -2px;
+  }
+  .key-state.saved { color: var(--signal); }
+
+  .dirty-badge {
+    display: none; align-items: center;
+    margin-left: auto; padding: 2px 7px;
+    font-family: var(--font-mono); font-size: 9px; letter-spacing: .4px;
+    color: var(--brass); border: 1px solid rgba(216,166,87,.45);
+    border-radius: 999px; white-space: nowrap;
+  }
+  .dirty-badge.show { display: inline-flex; }
+
+  .btn.attn {
+    box-shadow: 0 0 0 3px rgba(216,166,87,.16);
+    animation: breathe 2.4s ease-in-out infinite;
+  }
+  @keyframes breathe { 50% { box-shadow: 0 0 0 6px rgba(216,166,87,.05); } }
+
+  /* 首次连接的三步说明 */
+  .gate-steps { display: flex; flex-direction: column; gap: 9px; margin-bottom: 14px; }
+  .gate-step { display: flex; gap: 9px; align-items: flex-start; }
+  .gate-step .num {
+    flex: 0 0 17px; height: 17px; border-radius: 50%;
+    display: grid; place-items: center;
+    font-family: var(--font-mono); font-size: 9.5px;
+    color: var(--brass); border: 1px solid rgba(216,166,87,.45);
+    margin-top: 1px;
+  }
+  .gate-step .txt { font-size: 12px; line-height: 1.7; color: var(--paper-dim); min-width: 0; word-break: break-all; }
+  .gate-step code {
+    font-family: var(--font-mono); font-size: 10.5px; color: var(--signal);
+    background: rgba(111,168,160,.08); padding: 1px 4px; border-radius: 3px;
+  }
 
   /* ============ 折叠区块 ============ */
   details.sect {
@@ -286,14 +427,15 @@
   }
 
   /* ============ 主区 ============ */
-  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }
 
   .topbar {
     display: flex; align-items: center; gap: 9px;
     padding: 14px 20px; border-bottom: 1px solid var(--line-soft);
     background: rgba(8,9,11,.35); backdrop-filter: blur(8px);
+    flex-wrap: wrap;
   }
-  .search-wrap { position: relative; flex: 1; min-width: 0; }
+  .search-wrap { position: relative; flex: 1 1 200px; min-width: 0; }
   .search-wrap .glyph {
     position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
     font-size: 12px; color: var(--muted); pointer-events: none;
@@ -328,9 +470,37 @@
 
   /* ============ 卡片 ============ */
   .cards {
-    flex: 1; overflow-y: auto; padding: 18px 20px 40px;
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(288px, 1fr));
+    flex: 1; overflow-y: auto; padding: 18px 20px 60px;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr));
     gap: 14px; align-content: start;
+  }
+
+  /* ============ 卡片列宽拖拽手柄 ============ */
+  .col-resizer {
+    position: absolute; right: 18px; bottom: 18px; z-index: 40;
+    display: flex; align-items: center; gap: 7px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    background: rgba(23,26,33,.94);
+    border: 1px solid var(--line);
+    color: var(--paper-dim);
+    font-family: var(--font-mono); font-size: 10px; letter-spacing: .4px;
+    cursor: ew-resize; user-select: none; touch-action: none;
+    backdrop-filter: blur(6px);
+    box-shadow: 0 6px 18px rgba(0,0,0,.35);
+    transition: color var(--fast), border-color var(--fast);
+  }
+  .col-resizer:hover,
+  .col-resizer:focus-visible,
+  .col-resizer.dragging {
+    color: var(--brass);
+    border-color: rgba(216,166,87,.55);
+    outline: none;
+  }
+  .cr-grip {
+    width: 9px; height: 10px;
+    background: repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 3px);
+    opacity: .6;
   }
 
   .card {
@@ -463,6 +633,11 @@
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
   .modal.confirm { max-width: 392px; padding: 26px; text-align: center; }
+  /* 编辑器面板本身也可以拖拽右下角改大小 */
+  .modal.editor {
+    resize: both; overflow: auto;
+    min-width: 380px; min-height: 340px;
+  }
   .confirm-icon { font-size: 26px; margin-bottom: 12px; opacity: .9; }
   .confirm-text { font-size: 13.5px; line-height: 1.65; color: var(--paper-dim); margin-bottom: 20px; }
   .modal.confirm .modal-actions { justify-content: center; }
@@ -501,8 +676,11 @@
 
   /* ============ 响应式 ============ */
   @media (max-width: 900px) {
+    .resizer, .resize-badge { display: none; }
+    .modal.editor { resize: none; min-width: 0; min-height: 0; }
     .sidebar {
       position: fixed; left: 0; top: 0; bottom: 0; z-index: 90;
+      width: 300px; flex-basis: 300px;
       transform: translateX(-101%);
       transition: transform var(--slow);
       box-shadow: 0 0 60px rgba(0,0,0,.6);
@@ -534,10 +712,24 @@
       <div class="mode-chip" id="modeBadge">未配置</div>
     </div>
 
+    <!-- 当前生效的配置，折叠状态下也能看到 -->
+    <div class="active-config" id="activeConfig">
+      <div class="ac-row">
+        <span class="ac-key">对话</span>
+        <span class="ac-val off" id="acLlm" data-tip="当前生效的对话模型（用于自动分类）">未配置</span>
+      </div>
+      <div class="ac-row">
+        <span class="ac-key">向量</span>
+        <span class="ac-val off" id="acEmb" data-tip="当前生效的向量模型（用于语义检索）">未启用</span>
+      </div>
+    </div>
+
     <!-- AI 设置 -->
     <details class="sect" id="sectAi" open>
       <summary data-tip="配置自动分类与语义检索所用的模型服务">
-        <span class="sect-icon">⚙</span> AI 设置 <span class="chev">▶</span>
+        <span class="sect-icon">⚙</span> AI 设置
+        <span class="dirty-badge" id="dirtyBadge">● 未保存</span>
+        <span class="chev">▶</span>
       </summary>
       <div class="sect-body">
         <div class="field">
@@ -567,7 +759,8 @@
             <button type="button" class="btn-quiet" style="font-size:10px;padding:0"
                     onclick="clearKeyField('llm')" data-tip="清除已保存的上游 Key">清除</button>
           </label>
-          <input id="llmKey" type="password" placeholder="sk-…" spellcheck="false" autocomplete="off">
+          <input id="llmKey" type="password" placeholder="留空保持不变" spellcheck="false" autocomplete="off">
+          <div class="key-state" id="llmKeyState">未设置</div>
         </div>
         <div class="switch-row">
           <span class="switch-label">启用自动分类</span>
@@ -609,6 +802,7 @@
                     onclick="clearKeyField('emb')" data-tip="清除已保存的上游 Key">清除</button>
           </label>
           <input id="embKey" type="password" placeholder="留空则复用上方 Key" spellcheck="false" autocomplete="off">
+          <div class="key-state" id="embKeyState">未设置</div>
         </div>
         <div class="row2">
           <button class="btn btn-ghost btn-sm" onclick="testConn('embedding')" data-tip="探测模型是否可用，并自动识别向量维度">测试连接</button>
@@ -616,8 +810,8 @@
         </div>
         <div class="note-line" id="embHint">DeepSeek 不提供 embedding 接口，语义检索请用硅基流动 / 智谱 / Ollama。</div>
 
-        <div class="row2" style="margin-top:2px;">
-          <button class="btn btn-sm" onclick="saveSettings()" data-tip="保存后立即生效，无需重启服务">保存并应用</button>
+        <div class="row2 sect-actions" style="margin-top:2px;">
+          <button class="btn btn-sm" id="saveSettingsBtn" onclick="saveSettings()" data-tip="保存后立即生效，无需重启服务">保存并应用</button>
           <button class="btn btn-ghost btn-sm" onclick="reindex()" data-tip="用当前模型重新为所有笔记生成向量">重建索引</button>
         </div>
       </div>
@@ -641,6 +835,26 @@
       </div>
     </details>
 
+    <!-- 数据与同步 -->
+    <details class="sect" id="sectData">
+      <summary data-tip="笔记以 Markdown 文件保存，可交给网盘做多端同步">
+        <span class="sect-icon">⇅</span> 数据与同步 <span class="chev">▶</span>
+      </summary>
+      <div class="sect-body">
+        <div class="note-line">
+          笔记存放在 <code>data/notes/</code>，一条一个 <code>.md</code>。<br>
+          把这个目录放进坚果云 / OneDrive / Syncthing 即可多端同步。
+        </div>
+        <div class="row2">
+          <button class="btn btn-ghost btn-sm" onclick="syncFiles()"
+                  data-tip="把外部编辑过的 .md 文件导入索引">同步文件</button>
+          <button class="btn btn-sm" onclick="exportZip()"
+                  data-tip="下载全部笔记的 ZIP">导出</button>
+        </div>
+        <div class="key-state" id="syncState"></div>
+      </div>
+    </details>
+
     <div class="sect-caption">分类</div>
     <div class="category-list" id="categoryList"></div>
 
@@ -648,6 +862,12 @@
       <kbd>/</kbd> 搜索 <kbd>N</kbd> 新建 <kbd>Esc</kbd> 关闭
     </div>
   </aside>
+
+  <button class="resizer" id="sidebarResizer" type="button"
+          role="separator" aria-orientation="vertical"
+          aria-label="调整侧栏宽度" aria-valuemin="260" aria-valuemax="520" aria-valuenow="318"
+          title="拖拽调整宽度 · 双击恢复默认 · ←/→ 微调"></button>
+  <div class="resize-badge" id="resizeBadge">318 px</div>
 
   <main class="main">
     <header class="topbar">
@@ -657,18 +877,24 @@
         <input type="text" id="searchBox" placeholder="搜索笔记 —— 关键词与语义混合检索"
                onkeydown="if(event.key==='Enter')doSearch()">
       </div>
-      <button class="btn btn-ghost" onclick="doSearch()" data-tip="回车也可以">搜索</button>
+      <button class="btn btn-ghost" id="searchBtn" onclick="doSearch()" data-tip="回车也可以">搜索</button>
       <button class="btn" onclick="openEditor()" data-tip="快捷键 N">＋ 新建</button>
     </header>
 
     <div class="stats-bar" id="statsBar"></div>
     <section class="cards" id="cardList"></section>
+
+    <div class="col-resizer" id="colResizer" tabindex="0" role="slider"
+         aria-label="调整卡片列宽" aria-valuemin="200" aria-valuemax="480" aria-valuenow="288"
+         title="左右拖动调整卡片宽度 · 双击恢复默认 · ←/→ 微调">
+      <span class="cr-grip" aria-hidden="true"></span><span id="colLabel">288</span>
+    </div>
   </main>
 </div>
 
 <!-- 编辑器 -->
 <div class="modal-mask" id="editor" onclick="if(event.target===this)closeEditor()">
-  <div class="modal" role="dialog" aria-modal="true">
+  <div class="modal editor" role="dialog" aria-modal="true">
     <div class="modal-head">
       <span class="idx" id="editorIdx">NEW</span>
       <h2 id="editorTitle">新建笔记</h2>
@@ -718,10 +944,30 @@
       <span class="idx">ACCESS</span>
       <h2>连接你的档案馆</h2>
     </div>
-    <div class="note-line" style="margin-bottom:14px; line-height:1.7;">
-      访问密钥在项目目录的 <code>data/API_KEY.txt</code>，启动服务时也会打印在终端里。<br>
-      它只保存在当前浏览器标签页，关闭即失效。
+    <div class="note-line" style="margin-bottom:12px; line-height:1.75;">
+      这是本服务自己的访问口令，用来确认打开网页的是你本人 —— 不是 DeepSeek / OpenAI 的模型 Key。
     </div>
+    <div class="gate-steps">
+      <div class="gate-step">
+        <span class="num">1</span>
+        <div class="txt">
+          打开这个文件，复制里面的 <code>mk_…</code>：<br>
+          <code id="keyPath">{{KEY_PATH}}</code>
+          <button type="button" class="btn-quiet" style="font-size:10px;padding:0 4px"
+                  onclick="copyKeyPath()" data-tip="只复制文件路径">复制路径</button>
+        </div>
+      </div>
+      <div class="gate-step">
+        <span class="num">2</span>
+        <div class="txt">或看启动服务的终端窗口，末尾会打印 <code>访问密钥: mk_…</code></div>
+      </div>
+      <div class="gate-step">
+        <span class="num">3</span>
+        <div class="txt">或直接用终端里给出的 <code>http://127.0.0.1:8765/#k=…</code> 打开，会自动填入</div>
+      </div>
+    </div>
+    <div class="note-line" id="gateMsg" style="display:none;margin-bottom:10px;color:var(--danger)"></div>
+    <div class="note-line" style="margin-bottom:12px;">密钥只保存在当前浏览器标签页，关闭即失效。</div>
     <div class="field">
       <label>访问密钥</label>
       <input id="gateKey" type="password" placeholder="mk_…" autocomplete="off" spellcheck="false"
@@ -736,14 +982,14 @@
 <script>
 /* ================= 厂商预设 ================= */
 const VENDORS = {
-  openai:      { base: 'https://api.openai.com/v1',                         chat: 'gpt-4o-mini',               embed: 'text-embedding-3-small' },
-  deepseek:    { base: 'https://api.deepseek.com/v1',                       chat: 'deepseek-chat',             embed: '' },
-  moonshot:    { base: 'https://api.moonshot.cn/v1',                        chat: 'moonshot-v1-8k',            embed: '' },
-  zhipu:       { base: 'https://open.bigmodel.cn/api/paas/v4',              chat: 'glm-4-flash',               embed: 'embedding-2' },
-  dashscope:   { base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', chat: 'qwen-plus',                 embed: 'text-embedding-v3' },
-  siliconflow: { base: 'https://api.siliconflow.cn/v1',                     chat: 'Qwen/Qwen2.5-7B-Instruct',  embed: 'BAAI/bge-m3' },
-  ollama:      { base: 'http://localhost:11434/v1',                         chat: 'qwen2.5:7b',                embed: 'bge-m3' },
-  custom:      { base: '',                                                  chat: '',                           embed: '' }
+  openai:      { label: 'OpenAI',        base: 'https://api.openai.com/v1',                         chat: 'gpt-4o-mini',               embed: 'text-embedding-3-small' },
+  deepseek:    { label: 'DeepSeek',      base: 'https://api.deepseek.com/v1',                       chat: 'deepseek-chat',             embed: '' },
+  moonshot:    { label: 'Moonshot',      base: 'https://api.moonshot.cn/v1',                        chat: 'moonshot-v1-8k',            embed: '' },
+  zhipu:       { label: '智谱 GLM',      base: 'https://open.bigmodel.cn/api/paas/v4',              chat: 'glm-4-flash',               embed: 'embedding-2' },
+  dashscope:   { label: '通义千问',      base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', chat: 'qwen-plus',                 embed: 'text-embedding-v3' },
+  siliconflow: { label: '硅基流动',      base: 'https://api.siliconflow.cn/v1',                     chat: 'Qwen/Qwen2.5-7B-Instruct',  embed: 'BAAI/bge-m3' },
+  ollama:      { label: 'Ollama 本地',   base: 'http://localhost:11434/v1',                         chat: 'qwen2.5:7b',                embed: 'bge-m3' },
+  custom:      { label: '自定义',        base: '',                                                  chat: '',                           embed: '' }
 };
 
 const $ = id => document.getElementById(id);
@@ -757,6 +1003,7 @@ let catKeys = [];
 let loadOffset = 0;
 let totalCount = 0;
 let lastSearchMode = null;
+let lastSettings = null;
 
 const PAGE_SIZE = 60;
 
@@ -786,6 +1033,178 @@ function confirmDialog(text, onOk, icon = '⚠') {
 function closeConfirm() { $('confirm').classList.remove('open'); }
 function toggleSidebar() { $('sidebar').classList.toggle('open'); }
 
+/* ================= 可调整大小的侧栏 ================= */
+const SIDEBAR = { min: 260, max: 520, def: 318, key: 'mh_sidebar_w' };
+
+function currentSidebarWidth() {
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--sidebar-w');
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) ? n : SIDEBAR.def;
+}
+
+function setSidebarWidth(px, persist) {
+  const w = Math.round(Math.min(SIDEBAR.max, Math.max(SIDEBAR.min, px)));
+  document.documentElement.style.setProperty('--sidebar-w', w + 'px');
+  const handle = $('sidebarResizer');
+  if (handle) handle.setAttribute('aria-valuenow', String(w));
+  if (persist) {
+    try { localStorage.setItem(SIDEBAR.key, String(w)); } catch (e) { /* 隐私模式忽略 */ }
+  }
+  return w;
+}
+
+(function initResizer() {
+  const handle = $('sidebarResizer');
+  if (!handle) return;
+
+  const badge = $('resizeBadge');
+  let dragging = false;
+  let startX = 0;
+  let startW = 0;
+
+  handle.addEventListener('pointerdown', (e) => {
+    if (window.innerWidth <= 900) return;
+    dragging = true;
+    startX = e.clientX;
+    startW = currentSidebarWidth();
+    handle.classList.add('dragging');
+    document.body.classList.add('resizing');
+    try { handle.setPointerCapture(e.pointerId); } catch (err) { /* 老浏览器忽略 */ }
+    e.preventDefault();
+  });
+
+  // 用 window 监听移动，指针移出 10px 热区也不会中断
+  window.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const w = setSidebarWidth(startW + (e.clientX - startX), false);
+    if (badge) {
+      badge.textContent = w + ' px';
+      badge.classList.add('show');
+    }
+  });
+
+  const finish = () => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove('dragging');
+    document.body.classList.remove('resizing');
+    if (badge) badge.classList.remove('show');
+    setSidebarWidth(currentSidebarWidth(), true);
+  };
+  window.addEventListener('pointerup', finish);
+  window.addEventListener('pointercancel', finish);
+
+  // 双击恢复默认
+  handle.addEventListener('dblclick', () => setSidebarWidth(SIDEBAR.def, true));
+
+  // 键盘可访问性：←/→ 微调，Home 复位
+  handle.addEventListener('keydown', (e) => {
+    const w = currentSidebarWidth();
+    if (e.key === 'ArrowLeft') { e.preventDefault(); setSidebarWidth(w - 16, true); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); setSidebarWidth(w + 16, true); }
+    else if (e.key === 'Home') { e.preventDefault(); setSidebarWidth(SIDEBAR.def, true); }
+  });
+
+  try {
+    const saved = parseInt(localStorage.getItem(SIDEBAR.key) || '', 10);
+    if (Number.isFinite(saved)) setSidebarWidth(saved, false);
+  } catch (e) { /* 隐私模式忽略 */ }
+})();
+
+/* ================= 卡片列宽拖拽 ================= */
+const CARD = { min: 200, max: 480, def: 288, key: 'mh_card_w' };
+
+function currentCardWidth() {
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--card-min');
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) ? n : CARD.def;
+}
+
+function setCardWidth(px, persist) {
+  const w = Math.round(Math.min(CARD.max, Math.max(CARD.min, px)));
+  document.documentElement.style.setProperty('--card-min', w + 'px');
+  const handle = $('colResizer');
+  if (handle) handle.setAttribute('aria-valuenow', String(w));
+  const label = $('colLabel');
+  if (label) label.textContent = w;
+  if (persist) {
+    try { localStorage.setItem(CARD.key, String(w)); } catch (e) { /* 忽略 */ }
+  }
+  return w;
+}
+
+(function initColResizer() {
+  const handle = $('colResizer');
+  if (!handle) return;
+
+  let dragging = false;
+  let startX = 0;
+  let startW = 0;
+
+  handle.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    startX = e.clientX;
+    startW = currentCardWidth();
+    handle.classList.add('dragging');
+    document.body.classList.add('col-resizing');
+    try { handle.setPointerCapture(e.pointerId); } catch (err) { /* 老浏览器忽略 */ }
+    e.preventDefault();
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    setCardWidth(startW + (e.clientX - startX), false);
+  });
+
+  const finish = () => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove('dragging');
+    document.body.classList.remove('col-resizing');
+    setCardWidth(currentCardWidth(), true);
+  };
+  window.addEventListener('pointerup', finish);
+  window.addEventListener('pointercancel', finish);
+
+  handle.addEventListener('dblclick', () => setCardWidth(CARD.def, true));
+  handle.addEventListener('keydown', (e) => {
+    const w = currentCardWidth();
+    if (e.key === 'ArrowLeft') { e.preventDefault(); setCardWidth(w - 16, true); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); setCardWidth(w + 16, true); }
+    else if (e.key === 'Home') { e.preventDefault(); setCardWidth(CARD.def, true); }
+  });
+
+  try {
+    const saved = parseInt(localStorage.getItem(CARD.key) || '', 10);
+    if (Number.isFinite(saved)) setCardWidth(saved, false);
+  } catch (e) { /* 忽略 */ }
+})();
+
+/* ================= 未保存提示 ================= */
+let formDirty = false;
+
+function setDirty(on) {
+  formDirty = !!on;
+  const badge = $('dirtyBadge');
+  if (badge) badge.classList.toggle('show', formDirty);
+  const btn = $('saveSettingsBtn');
+  if (btn) btn.classList.toggle('attn', formDirty);
+}
+
+(function initDirtyTracking() {
+  const panel = $('sectAi');
+  if (!panel) return;
+  const mark = () => setDirty(true);
+  panel.addEventListener('input', mark);
+  panel.addEventListener('change', mark);
+})();
+
+window.addEventListener('beforeunload', (e) => {
+  if (!formDirty) return;
+  e.preventDefault();
+  e.returnValue = '';   // 有未保存修改时，关闭页面前提示
+});
+
 function escapeHtml(s) {
   if (s === null || s === undefined) return '';
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -795,11 +1214,24 @@ function escapeHtml(s) {
 function showGate(message) {
   const gate = $('gate');
   gate.classList.add('open');
-  if (message) {
-    const line = gate.querySelector('.note-line');
-    if (line) line.textContent = message;
+  const msg = $('gateMsg');
+  if (msg) {
+    if (message) { msg.textContent = message; msg.style.display = 'block'; }
+    else { msg.style.display = 'none'; }
   }
   setTimeout(() => $('gateKey').focus(), 120);
+}
+
+function copyKeyPath() {
+  const el = $('keyPath');
+  const text = el ? el.textContent.trim() : 'data/API_KEY.txt';
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => toast('路径已复制，粘贴到文件管理器地址栏即可', 'success'))
+      .catch(() => fallbackCopy(text));
+  } else {
+    fallbackCopy(text);
+  }
 }
 
 function submitGate() {
@@ -892,9 +1324,18 @@ function setKeyField(id, block) {
   el.value = '';
   el.dataset.hasKey = block.has_key ? '1' : '';
   el.dataset.clear = '';
-  el.placeholder = block.has_key
-    ? `已保存 ····${block.key_tail || '····'}（留空则保持不变）`
-    : '未设置';
+  el.placeholder = block.has_key ? '留空保持不变' : '未填写';
+
+  const state = document.getElementById(id + 'State');
+  if (state) {
+    if (block.has_key) {
+      state.textContent = `已保存 ····${block.key_tail || '····'}（输入新值可替换，留空则保持不变）`;
+      state.className = 'key-state saved';
+    } else {
+      state.textContent = '未设置';
+      state.className = 'key-state';
+    }
+  }
 }
 
 function clearKeyField(kind) {
@@ -902,10 +1343,16 @@ function clearKeyField(kind) {
   el.value = '';
   el.dataset.hasKey = '';
   el.dataset.clear = '1';
-  el.placeholder = '已清除，保存后生效';
+  el.placeholder = '已清除';
+  const state = document.getElementById(el.id + 'State');
+  if (state) {
+    state.textContent = '已清除，保存后生效';
+    state.className = 'key-state';
+  }
 }
 
 function applySettingsToForm(s) {
+  lastSettings = s;
   const llm = s.llm || {};
   $('llmEnabled').checked = !!llm.enabled;
   $('llmProvider').value = llm.provider && VENDORS[llm.provider] ? llm.provider : 'custom';
@@ -926,6 +1373,57 @@ function applySettingsToForm(s) {
   setKeyField('embKey', emb);
 
   renderStatus(s.status);
+  setDirty(false);
+}
+
+function vendorLabel(key) {
+  if (key === 'openai_compatible' || key === 'custom' || !key) return '自定义';
+  const v = VENDORS[key];
+  return v && v.label ? v.label : key;
+}
+
+function renderActiveConfig() {
+  const s = lastSettings;
+  if (!s) return;
+
+  const llm = s.llm || {};
+  const emb = s.embedding || {};
+  const st = settingsStatus || {};
+
+  const llmEl = $('acLlm');
+  if (!llm.enabled) {
+    if (llm.base_url || llm.model) {
+      // 配置还在，只是开关没开 —— 也要让人看见保存过什么
+      llmEl.textContent = `${vendorLabel(llm.provider)} · ${llm.model || '未选模型'}（未启用）`;
+      llmEl.className = 'ac-val off';
+    } else {
+      llmEl.textContent = '未配置';
+      llmEl.className = 'ac-val off';
+    }
+  } else if (!llm.has_key) {
+    llmEl.textContent = `${vendorLabel(llm.provider)} · ${llm.model || '未选模型'} · 缺 Key`;
+    llmEl.className = 'ac-val warn';
+  } else {
+    llmEl.textContent = `${vendorLabel(llm.provider)} · ${llm.model || '未选模型'}`;
+    llmEl.className = 'ac-val on';
+  }
+
+  const embEl = $('acEmb');
+  if (!emb.provider || emb.provider === 'none') {
+    if (emb.base_url || emb.model) {
+      const v = inferVendor(emb.base_url) || 'custom';
+      embEl.textContent = `${vendorLabel(v)} · ${emb.model || '未选模型'}（未启用）`;
+    } else {
+      embEl.textContent = '未启用（仅关键词检索）';
+    }
+    embEl.className = 'ac-val off';
+  } else {
+    const vendor = emb.provider === 'ollama' ? 'ollama' : (inferVendor(emb.base_url) || 'custom');
+    const dim = st.vector_dim || emb.dim || 0;
+    const idx = (st.indexed !== undefined && st.notes !== undefined) ? ` · ${st.indexed}/${st.notes} 已索引` : '';
+    embEl.textContent = `${vendorLabel(vendor)} · ${emb.model || '未选模型'} · ${dim} 维${idx}`;
+    embEl.className = 'ac-val on';
+  }
 }
 
 function renderStatus(status) {
@@ -946,6 +1444,8 @@ function renderStatus(status) {
   else if (llmOn) { badge.textContent = 'AI 分类'; badge.className = 'mode-chip live'; }
   else if (status.embedding_enabled) { badge.textContent = '语义检索'; badge.className = 'mode-chip live'; }
   else { badge.textContent = '关键词'; badge.className = 'mode-chip'; }
+
+  renderActiveConfig();
 }
 
 function collectLLM() {
@@ -1000,7 +1500,8 @@ async function testConn(target) {
     });
     if (r.ok) {
       setPill(pillId, 'ok', target === 'llm' ? '连接成功' : `${r.dim} 维`);
-      toast('连接成功 · ' + r.message + (r.latency_ms ? `（${r.latency_ms}ms）` : ''), 'success');
+      toast('连接成功 · ' + r.message + (r.latency_ms ? `（${r.latency_ms}ms）` : '')
+            + ' ｜ 点「保存并应用」后才会生效', 'success');
     } else {
       setPill(pillId, 'bad', '连接失败');
       toast(r.message, 'error');
@@ -1014,8 +1515,14 @@ async function saveSettings() {
   const llm = collectLLM();
   const emb = collectEmbedding();
 
-  if (llm.enabled && (!llm.api_key || !llm.model || !llm.base_url)) {
-    toast('启用自动分类需要填齐地址、模型名和 API Key', 'warning');
+  // 密钥输入框在加载设置时会被清空，真实值只以 hasKey 标记表示
+  const hasStoredKey = $('llmKey').dataset.hasKey === '1';
+  if (llm.enabled && (!llm.model || !llm.base_url)) {
+    toast('启用自动分类需要填写接口地址和模型名', 'warning');
+    return;
+  }
+  if (llm.enabled && !llm.api_key && !hasStoredKey) {
+    toast('启用自动分类需要 API Key', 'warning');
     return;
   }
   if (emb.provider !== 'none' && (!emb.model || !emb.base_url)) {
@@ -1077,6 +1584,42 @@ function fallbackCopy(v) {
   try { document.execCommand('copy'); toast('已复制', 'success'); }
   catch (e) { toast('复制失败，请手动选择复制', 'error'); }
   document.body.removeChild(ta);
+}
+
+/* ================= 文件同步与导出 ================= */
+async function syncFiles() {
+  const state = $('syncState');
+  if (state) { state.textContent = '同步中…'; state.className = 'key-state'; }
+  try {
+    const r = await api('/v1/admin/sync', { method: 'POST' });
+    const msg = `文件 ${r.files} · 新增 ${r.imported} · 更新 ${r.updated} · 删除 ${r.removed} · 补写 ${r.exported}`;
+    if (state) { state.textContent = msg; state.className = 'key-state saved'; }
+    toast('同步完成：' + msg, 'success');
+    loadNotes();
+  } catch (e) {
+    if (state) state.textContent = '同步失败';
+  }
+}
+
+async function exportZip() {
+  try {
+    const res = await fetch('/v1/admin/export', {
+      headers: currentKey ? { 'Authorization': 'Bearer ' + currentKey } : {}
+    });
+    if (!res.ok) { toast('导出失败：HTTP ' + res.status, 'error'); return; }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'memory-hub-notes.zip';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast('已导出 ZIP', 'success');
+  } catch (e) {
+    toast('导出失败', 'error');
+  }
 }
 
 /* ================= 笔记 ================= */
@@ -1215,12 +1758,23 @@ async function doSearch() {
   const q = $('searchBox').value.trim();
   if (!q) { loadOffset = 0; loadNotes(); return; }
 
+  const btn = $('searchBtn');
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span>';
+
   let r;
   try {
-    r = await api('/v1/search', { method: 'POST', body: JSON.stringify({ q, top_k: 40 }) });
+    // 带上当前分类，搜索与列表页的筛选状态保持一致
+    const body = { q, top_k: 40 };
+    if (currentCategory) body.category = currentCategory;
+    r = await api('/v1/search', { method: 'POST', body: JSON.stringify(body) });
   } catch (e) {
     renderError('搜索失败', e.message);
     return;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
   }
 
   lastSearchMode = r.mode;
@@ -1348,6 +1902,18 @@ document.addEventListener('keydown', e => {
 });
 
 /* ================= 启动 ================= */
+// 终端会打印 http://127.0.0.1:8765/#k=<密钥>，这里读取后立即从地址栏抹掉。
+// 片段不会发送给服务器，也不进入访问日志。
+(function adoptKeyFromHash() {
+  const m = location.hash.match(/[#&]k=([^&]+)/);
+  if (!m) return;
+  const k = decodeURIComponent(m[1]).trim();
+  history.replaceState(null, '', location.pathname + location.search);
+  if (!k) return;
+  currentKey = k;
+  sessionStorage.setItem('mh_key', k);
+})();
+
 if (currentKey) {
   $('apiKey').value = currentKey;
   loadSettings().then(loadNotes);

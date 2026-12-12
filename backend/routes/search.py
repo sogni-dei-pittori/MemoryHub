@@ -1,12 +1,11 @@
 """Hybrid search: FTS5 + vector, fused with Reciprocal Rank Fusion."""
 from __future__ import annotations
 
-import json
-
 from fastapi import APIRouter, Depends, Request
 
 from ..auth import verify_api_key
 from ..models import SearchRequest
+from ..tags import parse_tags
 
 router = APIRouter(prefix="/v1/search", tags=["search"])
 
@@ -54,17 +53,12 @@ def search(
     results = []
     for nid, score in page:
         note = allowed[nid]
-        tags = note.get("tags")
-        try:
-            tags = json.loads(tags) if isinstance(tags, str) else tags
-        except (json.JSONDecodeError, TypeError):
-            tags = []
         results.append({
             "id": note["id"],
             "title": note["title"],
             "summary": note["summary"],
             "category": note["category"],
-            "tags": tags,
+            "tags": parse_tags(note.get("tags")),
             "score": round(score, 5),
             "created_at": note["created_at"],
         })
