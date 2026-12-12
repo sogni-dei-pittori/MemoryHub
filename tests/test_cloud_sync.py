@@ -44,6 +44,10 @@ class FakeWebDAV:
         method = request.method.upper()
 
         if method == "PROPFIND":
+            clean = rel.strip("/")
+            if (clean and clean not in self.dirs
+                    and not any(k.startswith(clean + "/") for k in self.files)):
+                return httpx.Response(404)
             body = self._propfind(rel)
             return httpx.Response(207, text=body,
                                   headers={"Content-Type": "application/xml"})
@@ -73,6 +77,9 @@ class FakeWebDAV:
         if rel:
             rows.append(self._entry(rel, is_dir=True))
         prefix = f"{rel}/" if rel else ""
+        for d in sorted(self.dirs):
+            if d != rel and d.startswith(prefix) and "/" not in d[len(prefix):]:
+                rows.append(self._entry(d, is_dir=True))
         for key, f in self.files.items():
             if key.startswith(prefix) and "/" not in key[len(prefix):]:
                 rows.append(self._entry(key, is_dir=False, etag=f["etag"],
@@ -145,6 +152,17 @@ def test_client_probe_rejects_bad_auth(fake_dav):
     with WebDAVClient("http://dav.test/dav/", "u", "p", client=make_client(fake_dav)) as c:
         with pytest.raises(WebDAVError, match="认证失败"):
             c.probe()
+
+
+def test_client_dir_exists_and_list_dirs(fake_dav):
+    from backend.webdav import WebDAVClient
+
+    fake_dav.dirs.update({"notes", "我的坚果云", "我的坚果云/memory-hub-notes"})
+    with WebDAVClient("http://dav.test/dav/", "u", "p", client=make_client(fake_dav)) as c:
+        assert c.dir_exists("notes") is True
+        assert c.dir_exists("不存在的目录") is False
+        assert c.list_dirs("") == ["notes", "我的坚果云"]
+        assert c.list_dirs("我的坚果云") == ["memory-hub-notes"]
 
 
 # ------------------------------------------------------------------- engine
@@ -240,6 +258,7 @@ def test_engine_remote_delete_propagates(fake_dav, tmp_path):
     with engine_client(fake_dav, tmp_path) as c:
         r = engine.run(c, "notes")
     assert r["deleted"] == 1
+    assert r["uploaded"] == 0  # 单轮收敛：远端已删+本地未动，绝不能先传回去
     assert not p.exists()
 
 

@@ -190,3 +190,13 @@ class WebDAVClient:
         if r.status_code not in (207, 200):
             raise WebDAVError(f"服务器响应异常: HTTP {r.status_code}")
         return {"ok": True}
+
+    def dir_exists(self, path: str) -> bool:
+        """目录是否真实存在（区别于 list_files 把 404 当空目录）。"""
+        r = self._client.request("PROPFIND", self._url(path),
+                                  headers={"Depth": "0"}, content=_PROPFIND_BODY)
+        if r.status_code == 404:
+            return False
+        if r.status_code not in (207, 200):
+            raise WebDAVError(f"PROPFIND 失败: HTTP {r.status_code}")
+        return True

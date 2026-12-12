@@ -139,13 +139,17 @@ def test_sync(payload: SyncTestPayload, request: Request, _: str = Depends(verif
     try:
         with _client_of(cfg, timeout=10.0) as client:
             client.probe()
-            # 顺带看一眼远端目录是否可访问
             remote_dir = (cfg.get("remote_dir") or "").strip("/")
-            if remote_dir:
-                client.list_files(remote_dir)
+            if remote_dir and client.dir_exists(remote_dir):
+                msg = f"连接成功，远端目录「{remote_dir}」已存在"
+            elif remote_dir:
+                msg = (f"连接成功，远端目录「{remote_dir}」不存在，首次同步时会自动创建；"
+                       "如果笔记已在别的目录，请点「浏览云端」直接选择")
+            else:
+                msg = "连接成功"
         return {
             "ok": True,
-            "message": f"连接成功，远端目录「{cfg.get('remote_dir') or '/'}」可访问",
+            "message": msg,
             "latency_ms": int((time.time() - started) * 1000),
         }
     except WebDAVError as e:

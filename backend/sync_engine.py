@@ -172,7 +172,11 @@ class SyncEngine:
         local_mtime = path.stat().st_mtime
 
         if remote is None:
-            # 只本地有（或远端被删但本地动过 → 复活）
+            # 远端已删、本地未动：这是「另一台设备删的」，交给删除传播分支，
+            # 不要传回去复活它（否则要靠下轮墓碑才能收敛，中间还会扩散）。
+            if snap and local_hash == snap.get("hash"):
+                return
+            # 只本地有（新文件），或远端被删但本地动过 → 上传/复活
             client.put(f"{remote_dir}/{name}", path.read_bytes())
             new_state[name] = {"etag": "", "hash": local_hash}
             report["uploaded"] += 1
