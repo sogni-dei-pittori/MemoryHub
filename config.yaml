@@ -18,7 +18,8 @@ server:
   # public_origin: "https://notes.example.com"
 
 storage:
-  # Markdown 文件是真相源，可以整个目录放进坚果云 / OneDrive / Syncthing 做多端同步
-  notes_dir: "data/notes"
+  # Markdown 文件是真相源。当前指向坚果云同步目录，本地改动自动上云、
+  # 其他设备的改动自动同步下来。换电脑时保持同样的目录名即可。
+  notes_dir: "C:/Users/fugo/Nutstore/memory-hub-notes"
   # SQLite 只是索引，删掉也能从 notes 目录重建
   db_path: "data/memory.db"
