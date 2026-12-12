@@ -69,6 +69,15 @@ DEFAULT_EMBEDDING = {
     "dim": 0,
 }
 
+DEFAULT_SYNC = {
+    "enabled": False,    # 总开关：关掉后自动同步线程不跑
+    "url": "",           # https://dav.jianguoyun.com/dav/
+    "username": "",
+    "password": "",      # 坚果云要用「应用密码」，不是登录密码
+    "remote_dir": "memory-hub-notes",
+    "interval": 0,       # 自动同步间隔（分钟），0 = 仅手动
+}
+
 
 def _pick(raw: dict, template: dict) -> dict:
     out = {}
@@ -152,6 +161,10 @@ def load_settings() -> dict:
         if str(emb.get("provider") or "") == "":
             emb["provider"] = "none"
 
+        sync = dict(DEFAULT_SYNC)
+        sync.update(_pick(y.get("sync") or {}, DEFAULT_SYNC))
+        sync.update(_pick(j.get("sync") or {}, DEFAULT_SYNC))
+
         client_key = str(j.get("client_api_key") or "").strip()
         if not client_key or client_key == PLACEHOLDER_KEY:
             # A single source of truth: settings.json. Never resurrect the
@@ -161,6 +174,7 @@ def load_settings() -> dict:
         settings = {
             "llm": llm,
             "embedding": emb,
+            "sync": sync,
             "client_api_key": client_key,
         }
 
@@ -186,6 +200,19 @@ def save_settings(patch: dict) -> dict:
             current["llm"].update(_pick(patch["llm"], DEFAULT_LLM))
         if isinstance(patch.get("embedding"), dict):
             current["embedding"].update(_pick(patch["embedding"], DEFAULT_EMBEDDING))
+        if isinstance(patch.get("sync"), dict):
+            current["sync"].update(_pick(patch["sync"], DEFAULT_SYNC))
+            current["sync"]["url"] = str(current["sync"].get("url") or "").strip().rstrip("/")
+            current["sync"]["username"] = str(current["sync"].get("username") or "").strip()
+            current["sync"]["password"] = str(current["sync"].get("password") or "").strip()
+            current["sync"]["remote_dir"] = str(
+                current["sync"].get("remote_dir") or "memory-hub-notes"
+            ).strip("/") or "memory-hub-notes"
+            try:
+                current["sync"]["interval"] = max(0, min(1440, int(
+                    current["sync"].get("interval") or 0)))
+            except (TypeError, ValueError):
+                current["sync"]["interval"] = 0
         if isinstance(patch.get("client_api_key"), str) and patch["client_api_key"].strip():
             current["client_api_key"] = patch["client_api_key"].strip()
 
@@ -208,6 +235,7 @@ def save_settings(patch: dict) -> dict:
         _write_json({
             "llm": current["llm"],
             "embedding": current["embedding"],
+            "sync": current["sync"],
             "client_api_key": current["client_api_key"],
         })
         return current

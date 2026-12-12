@@ -13,6 +13,8 @@ def make_settings() -> dict:
     return {
         "llm": {"enabled": False, "provider": "custom", "base_url": "", "api_key": "", "model": ""},
         "embedding": {"provider": "none", "base_url": "", "api_key": "", "model": "", "dim": 0},
+        "sync": {"enabled": False, "url": "", "username": "", "password": "",
+                 "remote_dir": "memory-hub-notes", "interval": 0},
         "client_api_key": TEST_KEY,
     }
 

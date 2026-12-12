@@ -5,6 +5,7 @@ Run: python main.py
 from __future__ import annotations
 
 import sys
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from backend.errors import (
 )
 from backend.store import NoteStore
 from backend.routes import admin as admin_route
+from backend.routes import cloud as cloud_route
 from backend.routes import ingest as ingest_route
 from backend.routes import notes as notes_route
 from backend.routes import search as search_route
@@ -62,6 +64,8 @@ def create_app(settings: dict | None = None, db_path: str | Path | None = None) 
     setup_logging()
     if settings is None:
         settings = settings_mod.load_settings()
+    # 手工传入的 settings（测试 / 嵌入场景）可能缺新块，补上默认值
+    settings.setdefault("sync", dict(settings_mod.DEFAULT_SYNC))
 
     app = FastAPI(
         title="Memory Hub",
@@ -135,8 +139,16 @@ def create_app(settings: dict | None = None, db_path: str | Path | None = None) 
         db.set_vec_dim(0)
 
     # Routes (APIKey protected)
-    for module in (notes_route, search_route, ingest_route, settings_route, admin_route):
+    for module in (notes_route, search_route, ingest_route, settings_route,
+                   admin_route, cloud_route):
         app.include_router(module.router, dependencies=[Depends(verify_api_key)])
+
+    # 定时云同步守护线程：interval 分钟一次；关掉同步或 interval=0 时只空转
+    scheduler = threading.Thread(
+        target=cloud_route.scheduler_loop, args=(app,),
+        daemon=True, name="cloud-sync-scheduler",
+    )
+    scheduler.start()
 
     @app.get("/v1/health")
     def health(_: str = Depends(verify_api_key)):

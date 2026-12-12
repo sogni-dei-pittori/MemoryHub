@@ -843,7 +843,7 @@
       <div class="sect-body">
         <div class="note-line">
           笔记存放在 <code>{{NOTES_DIR}}</code>，一条一个 <code>.md</code>。<br>
-          把这个目录放进坚果云 / OneDrive / Syncthing 即可多端同步。
+          配置下方云端同步后自动多端同步，无需网盘客户端。
         </div>
         <div class="row2">
           <button class="btn btn-ghost btn-sm" onclick="syncFiles()"
@@ -852,6 +852,54 @@
                   data-tip="下载全部笔记的 ZIP">导出</button>
         </div>
         <div class="key-state" id="syncState"></div>
+
+        <div class="hr"></div>
+
+        <div class="field">
+          <label>云端同步（WebDAV / 坚果云）</label>
+          <input id="syncUrl" placeholder="https://dav.jianguoyun.com/dav/" spellcheck="false"
+                 data-tip="坚果云固定填 https://dav.jianguoyun.com/dav/ ，其他服务填对应 WebDAV 地址">
+        </div>
+        <div class="field">
+          <label>账号</label>
+          <input id="syncUser" placeholder="坚果云账号（邮箱）" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="field">
+          <label style="display:flex;justify-content:space-between;align-items:center;">
+            <span>应用密码</span>
+            <button type="button" class="btn-quiet" style="font-size:10px;padding:0"
+                    onclick="clearKeyField('sync')" data-tip="清除已保存的应用密码">清除</button>
+          </label>
+          <input id="syncPass" type="password" placeholder="留空保持不变" spellcheck="false" autocomplete="off">
+          <div class="key-state" id="syncPassState">未设置</div>
+          <div class="note-line">坚果云网页 → 账户信息 → 安全选项 →「添加应用密码」，用生成的密码，不是登录密码。</div>
+        </div>
+        <div class="field">
+          <label>远端目录</label>
+          <input id="syncRemoteDir" placeholder="memory-hub-notes" spellcheck="false"
+                 data-tip="同步到网盘里的哪个文件夹，所有设备保持一致">
+        </div>
+        <div class="switch-row">
+          <span class="switch-label">自动同步</span>
+          <select id="syncInterval" style="max-width:120px" data-tip="开启后按所选间隔在后台自动双向同步">
+            <option value="0">关闭（手动）</option>
+            <option value="5">每 5 分钟</option>
+            <option value="15">每 15 分钟</option>
+            <option value="60">每小时</option>
+            <option value="360">每 6 小时</option>
+            <option value="1440">每天</option>
+          </select>
+        </div>
+        <div class="row2 sect-actions" style="margin-top:2px;">
+          <button class="btn btn-sm" onclick="saveSync()" data-tip="保存云端同步配置，立即生效">保存配置</button>
+          <button class="btn btn-ghost btn-sm" onclick="testSync()"
+                  data-tip="用当前填写的内容试连一次，不会保存">测试连接</button>
+        </div>
+        <span class="pill" id="syncPill"><span class="dot"></span>未测试</span>
+        <div class="row2" style="margin-top:6px;">
+          <button class="btn btn-sm" onclick="runCloudSync()" data-tip="立即执行一次双向同步">立即同步</button>
+        </div>
+        <div class="key-state" id="cloudSyncState"></div>
       </div>
     </details>
 
@@ -1339,7 +1387,8 @@ function setKeyField(id, block) {
 }
 
 function clearKeyField(kind) {
-  const el = $(kind === 'llm' ? 'llmKey' : 'embKey');
+  const ids = { llm: 'llmKey', emb: 'embKey', sync: 'syncPass' };
+  const el = $(ids[kind] || 'llmKey');
   el.value = '';
   el.dataset.hasKey = '';
   el.dataset.clear = '1';
@@ -1371,6 +1420,13 @@ function applySettingsToForm(s) {
   $('embBase').value = emb.base_url || '';
   $('embModel').value = emb.model || '';
   setKeyField('embKey', emb);
+
+  const sync = s.sync || {};
+  $('syncUrl').value = sync.url || '';
+  $('syncUser').value = sync.username || '';
+  setKeyField('syncPass', sync);
+  $('syncRemoteDir').value = sync.remote_dir || 'memory-hub-notes';
+  $('syncInterval').value = String(sync.interval || 0);
 
   renderStatus(s.status);
   setDirty(false);
@@ -1598,6 +1654,90 @@ async function syncFiles() {
     loadNotes();
   } catch (e) {
     if (state) state.textContent = '同步失败';
+  }
+}
+
+/* ================= 云端同步（WebDAV） ================= */
+function collectSync() {
+  const interval = parseInt($('syncInterval').value || '0', 10) || 0;
+  const passEl = $('syncPass');
+  return {
+    enabled: interval > 0,
+    url: $('syncUrl').value.trim(),
+    username: $('syncUser').value.trim(),
+    password: passEl.value.trim(),
+    remote_dir: $('syncRemoteDir').value.trim() || 'memory-hub-notes',
+    interval,
+    clear_key: passEl.dataset.clear === '1'
+  };
+}
+
+async function saveSync() {
+  const cfg = collectSync();
+  if (cfg.url && !/^https?:\/\//i.test(cfg.url)) {
+    toast('WebDAV 地址要以 http:// 或 https:// 开头', 'warning');
+    return;
+  }
+  try {
+    const s = await api('/v1/settings', { method: 'PUT', body: JSON.stringify({ sync: cfg }) });
+    applySettingsToForm(s);
+    toast('同步配置已生效' + (cfg.interval > 0 ? `，每 ${cfg.interval} 分钟自动同步` : '（手动模式）'), 'success');
+  } catch (e) { /* api() 已提示 */ }
+}
+
+async function testSync() {
+  setPill('syncPill', 'busy', '测试中');
+  const cfg = collectSync();
+  try {
+    const r = await api('/v1/sync/test', {
+      method: 'POST',
+      body: JSON.stringify({ url: cfg.url, username: cfg.username, password: cfg.password })
+    });
+    if (r.ok) {
+      setPill('syncPill', 'ok', '连接成功');
+      toast(r.message + (r.latency_ms ? `（${r.latency_ms}ms）` : ''), 'success');
+    } else {
+      setPill('syncPill', 'bad', '连接失败');
+      toast(r.message, 'error');
+    }
+  } catch (e) {
+    setPill('syncPill', 'bad', '连接失败');
+  }
+}
+
+async function runCloudSync() {
+  const state = $('cloudSyncState');
+  if (state) { state.textContent = '同步中…'; state.className = 'key-state'; }
+  try {
+    const r = await api('/v1/sync/run', { method: 'POST' });
+    if (!r.ok) {
+      toast(r.message, 'warning');
+      if (state) { state.textContent = r.message; }
+      return;
+    }
+    for (let i = 0; i < 120; i++) {
+      await new Promise(res => setTimeout(res, 1000));
+      const st = await api('/v1/sync/status');
+      if (!st.running) {
+        const rep = st.last_report;
+        if (!rep) {
+          if (state) state.textContent = st.message || '无报告';
+          return;
+        }
+        const msg = `上传 ${rep.uploaded} · 下载 ${rep.downloaded} · 删除 ${rep.deleted}` +
+                    ` · 冲突 ${rep.conflicts} · 跳过 ${rep.skipped}`;
+        if (state) { state.textContent = msg; state.className = 'key-state saved'; }
+        (rep.errors || []).forEach(e2 => toast(e2, 'error'));
+        (rep.conflict_files || []).forEach(c => toast('冲突：' + c, 'warning'));
+        toast('云同步完成：' + msg, rep.ok ? 'success' : 'warning');
+        loadNotes();
+        return;
+      }
+      if (state) state.textContent = `同步中…（已等待 ${i + 1} 秒）`;
+    }
+    if (state) state.textContent = '仍在同步中，稍后再看状态';
+  } catch (e) {
+    if (state) { state.textContent = '同步失败'; state.className = 'key-state'; }
   }
 }
 

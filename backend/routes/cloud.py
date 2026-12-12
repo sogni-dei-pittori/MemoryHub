@@ -1,0 +1,157 @@
+"""云端同步 API：立即同步 / 进度查询 / 连接测试。
+
+同步本身在后台线程里跑（一个引擎实例一把锁），HTTP 调用立即返回。
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, Field
+
+from ..auth import verify_api_key
+from ..settings import settings_file
+from ..sync_engine import SyncEngine
+from ..webdav import WebDAVClient, WebDAVError
+
+router = APIRouter(prefix="/v1/sync", tags=["sync"])
+
+_SYNC_STATE: dict = {
+    "running": False,
+    "last_report": None,
+    "last_run_at": None,
+    "message": "",
+}
+_SYNC_LOCK = threading.Lock()  # 同一时刻只允许一次同步（手动 / 定时互斥）
+
+RUN_TIMEOUT = 120.0
+
+
+class SyncTestPayload(BaseModel):
+    url: str = Field(default="", max_length=500)
+    username: str = Field(default="", max_length=200)
+    password: str = Field(default="", max_length=200)
+
+
+def _engine(app) -> SyncEngine:
+    data_dir = settings_file().parent
+    return SyncEngine(
+        notes_dir=app.state.store.notes_dir,
+        state_file=data_dir / "sync_state.json",
+        conflict_dir=data_dir / "backups" / "sync-conflicts",
+    )
+
+
+def _client_of(cfg: dict, timeout: float = 60.0) -> WebDAVClient:
+    return WebDAVClient(cfg["url"], cfg["username"], cfg["password"], timeout=timeout)
+
+
+def run_now(app) -> dict:
+    """执行一次同步（可从定时线程或 API 调用），返回报告。"""
+    with _SYNC_LOCK:
+        _SYNC_STATE.update(running=True, message="同步中…")
+        started = time.time()
+        try:
+            cfg = app.state.settings["sync"]
+            report = _engine(app).run(_client_of(cfg), cfg["remote_dir"])
+            # 同步动了文件，让索引跟上
+            scan = app.state.store.scan()
+            report["scan"] = {
+                "imported": scan.get("imported", 0),
+                "updated": scan.get("updated", 0),
+                "removed": scan.get("removed", 0),
+            }
+            if scan.get("ok") is False:
+                report.setdefault("errors", []).append(
+                    "索引对账被安全闸拦下：" + "；".join(scan.get("errors") or [])
+                )
+            _SYNC_STATE.update(
+                running=False,
+                last_report=report,
+                last_run_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                message="",
+            )
+            return report
+        except WebDAVError as e:
+            _SYNC_STATE.update(running=False, message=f"同步失败：{e}")
+            return {"ok": False, "errors": [str(e)]}
+        except Exception as e:  # noqa: BLE001 - 后台线程不允许炸
+            _SYNC_STATE.update(running=False, message=f"同步异常：{type(e).__name__}: {e}")
+            return {"ok": False, "errors": [f"{type(e).__name__}: {e}"]}
+        finally:
+            if time.time() - started > RUN_TIMEOUT:
+                _SYNC_STATE.update(message="本次同步耗时异常，请检查网络")
+
+
+@router.post("/run")
+def start_sync(request: Request, _: str = Depends(verify_api_key)):
+    app = request.app
+    cfg = app.state.settings["sync"]
+    if not (cfg.get("url") or "").strip():
+        return {"ok": False, "message": "请先在「数据与同步」里填写 WebDAV 地址并保存"}
+    if _SYNC_STATE["running"] or _SYNC_LOCK.locked():
+        return {"ok": True, "message": "同步已在进行中", "status_url": "/v1/sync/status"}
+
+    t = threading.Thread(target=run_now, args=(app,), daemon=True, name="webdav-sync")
+    t.start()
+    return {"ok": True, "message": "已开始同步", "status_url": "/v1/sync/status"}
+
+
+@router.get("/status")
+def sync_status(_: str = Depends(verify_api_key)):
+    return dict(_SYNC_STATE)
+
+
+@router.post("/test")
+def test_sync(payload: SyncTestPayload, request: Request, _: str = Depends(verify_api_key)):
+    """测试 WebDAV 连通性。密码留空时复用已保存的（这本来就是本服务的凭据）。"""
+    started = time.time()
+    cfg = dict(request.app.state.settings["sync"])
+    if payload.url:
+        cfg["url"] = payload.url
+    if payload.username:
+        cfg["username"] = payload.username
+    if payload.password:
+        cfg["password"] = payload.password
+
+    if not (cfg.get("url") or "").strip():
+        return {"ok": False, "message": "请先填写服务器地址"}
+    if not (cfg.get("username") or "").strip() or not (cfg.get("password") or "").strip():
+        return {"ok": False, "message": "账号和应用密码都要填写（密码用坚果云网页生成的应用密码）"}
+
+    try:
+        with _client_of(cfg, timeout=10.0) as client:
+            client.probe()
+            # 顺带看一眼远端目录是否可访问
+            remote_dir = (cfg.get("remote_dir") or "").strip("/")
+            if remote_dir:
+                client.list_files(remote_dir)
+        return {
+            "ok": True,
+            "message": f"连接成功，远端目录「{cfg.get('remote_dir') or '/'}」可访问",
+            "latency_ms": int((time.time() - started) * 1000),
+        }
+    except WebDAVError as e:
+        return {"ok": False, "message": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": f"{type(e).__name__}: {e}"}
+
+
+# ---------------- 定时自动同步（由 main.py 启动守护线程） ----------------
+
+def scheduler_loop(app) -> None:
+    last_run = 0.0
+    while True:
+        time.sleep(30)
+        try:
+            s = app.state.settings.get("sync") or {}
+            interval = int(s.get("interval") or 0)
+            if not (s.get("enabled") and (s.get("url") or "").strip() and interval > 0):
+                continue
+            if time.time() - last_run < interval * 60:
+                continue
+            last_run = time.time()
+            run_now(app)
+        except Exception as e:  # noqa: BLE001 - 守护线程永不退出
+            print(f"[warn] 自动同步线程异常: {type(e).__name__}: {e}")

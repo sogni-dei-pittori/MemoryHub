@@ -59,9 +59,20 @@ class EmbeddingConfig(BaseModel):
     clear_key: bool = False
 
 
+class SyncConfig(BaseModel):
+    enabled: bool = False
+    url: str = Field(default="", max_length=500)
+    username: str = Field(default="", max_length=200)
+    password: str = Field(default="", max_length=200)
+    remote_dir: str = Field(default="memory-hub-notes", max_length=200)
+    interval: int = Field(default=0, ge=0, le=1440)
+    clear_key: bool = False
+
+
 class SettingsPayload(BaseModel):
     llm: LLMConfig | None = None
     embedding: EmbeddingConfig | None = None
+    sync: SyncConfig | None = None
     client_api_key: str | None = Field(default=None, max_length=200)
 
 
@@ -75,7 +86,9 @@ class TestPayload(BaseModel):
 def _mask(block: dict) -> dict:
     """Never return upstream secrets; the UI only needs to know one exists."""
     out = dict(block)
+    # llm/embedding 用 api_key，sync 用 password；两个都要摘掉再回填状态
     key = str(out.pop("api_key", "") or "")
+    key = key or str(out.pop("password", "") or "")
     out["has_key"] = bool(key)
     out["key_tail"] = key[-4:] if len(key) >= 4 else ""
     return out
@@ -86,6 +99,7 @@ def _public(settings: dict) -> dict:
     return {
         "llm": _mask(settings["llm"]),
         "embedding": _mask(settings["embedding"]),
+        "sync": _mask(settings.get("sync") or {}),
         "client_api_key_masked": (client[:6] + "…" + client[-4:]) if len(client) > 12 else "…",
     }
 
@@ -165,6 +179,13 @@ def put_settings(payload: SettingsPayload, request: Request, _: str = Depends(ve
         if not emb["api_key"] and not clear:
             emb["api_key"] = current["embedding"].get("api_key", "")
         patch["embedding"] = emb
+
+    if payload.sync is not None:
+        sync = payload.sync.model_dump()
+        clear = sync.pop("clear_key", False)
+        if not sync["password"] and not clear:
+            sync["password"] = current["sync"].get("password", "")
+        patch["sync"] = sync
 
     if payload.client_api_key is not None:
         new_key = payload.client_api_key.strip()

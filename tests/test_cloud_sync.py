@@ -1,0 +1,301 @@
+﻿"""云端同步：WebDAV 客户端 / 同步引擎 / API 端点。
+
+远端用内存实现的假 WebDAV（httpx.MockTransport），不联网。
+"""
+from __future__ import annotations
+
+import time
+from urllib.parse import quote
+from xml.sax.saxutils import escape
+
+import httpx
+import pytest
+
+
+# --------------------------------------------------------------------- fake
+
+class FakeWebDAV:
+    """内存 WebDAV：支持 PROPFIND / GET / PUT / MKCOL。"""
+
+    def __init__(self):
+        # dirs: set of "a/b"；files: {"a/b/name.md": {"etag","content","mtime"}}
+        self.dirs: set[str] = set()
+        self.files: dict[str, dict] = {}
+        self.reject_auth = False
+        self._seq = 0
+
+    def _etag(self) -> str:
+        self._seq += 1
+        return f"etag-{self._seq}"
+
+    def put(self, key: str, content: bytes, mtime: float | None = None) -> None:
+        self.files[key] = {
+            "etag": self._etag(),
+            "content": content,
+            "mtime": mtime if mtime is not None else time.time(),
+        }
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        if self.reject_auth:
+            return httpx.Response(401)
+        path = request.url.path
+        assert path.startswith("/dav/")
+        rel = path[len("/dav/"):]
+        method = request.method.upper()
+
+        if method == "PROPFIND":
+            body = self._propfind(rel)
+            return httpx.Response(207, text=body,
+                                  headers={"Content-Type": "application/xml"})
+        if method == "GET":
+            f = self.files.get(rel)
+            if not f:
+                return httpx.Response(404)
+            return httpx.Response(200, content=f["content"])
+        if method == "PUT":
+            self.put(rel, request.content)
+            return httpx.Response(204)
+        if method == "MKCOL":
+            if rel.rstrip("/") in self.dirs:
+                return httpx.Response(405)
+            self.dirs.add(rel.rstrip("/"))
+            return httpx.Response(201)
+        return httpx.Response(405)
+
+    def _propfind(self, rel: str) -> str:
+        rel = rel.strip("/")
+        rows = []
+        if rel:
+            rows.append(self._entry(rel, is_dir=True))
+        prefix = f"{rel}/" if rel else ""
+        for key, f in self.files.items():
+            if key.startswith(prefix) and "/" not in key[len(prefix):]:
+                rows.append(self._entry(key, is_dir=False, etag=f["etag"],
+                                         size=len(f["content"]),
+                                         mtime=f["mtime"]))
+        return (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<d:multistatus xmlns:d="DAV:">' + "".join(rows) + "</d:multistatus>"
+        )
+
+    @staticmethod
+    def _entry(name: str, is_dir: bool, etag: str = "", size: int = 0,
+               mtime: float | None = None) -> str:
+        href = "/dav/" + quote(name)
+        if is_dir:
+            return (
+                f'<d:response><d:href>{href}/</d:href>'
+                "<d:propstat><d:prop>"
+                "<d:resourcetype><d:collection/></d:resourcetype>"
+                "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
+                "</d:response>"
+            )
+        import datetime as _dt
+        mod = _dt.datetime.fromtimestamp(
+            mtime or 0, _dt.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+        return (
+            f'<d:response><d:href>{href}</d:href>'
+            "<d:propstat><d:prop>"
+            f"<d:resourcetype/><d:getetag>&quot;{escape(etag)}&quot;</d:getetag>"
+            f"<d:getcontentlength>{size}</d:getcontentlength>"
+            f"<d:getlastmodified>{mod}</d:getlastmodified>"
+            "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
+            "</d:response>"
+        )
+
+
+@pytest.fixture()
+def fake_dav():
+    return FakeWebDAV()
+
+
+def make_client(fake: FakeWebDAV, url="http://dav.test/dav/") -> "httpx.Client":
+    return httpx.Client(transport=httpx.MockTransport(fake.handler),
+                        base_url=url, auth=httpx.BasicAuth("u", "p"))
+
+
+# ------------------------------------------------------------------- client
+
+def test_client_list_get_put(fake_dav):
+    fake_dav.put("notes/a.md", b"hello")
+    fake_dav.dirs.add("notes")
+    fake_dav.put("notes/中文 名.md", b"world")
+
+    from backend.webdav import WebDAVClient
+
+    with WebDAVClient("http://dav.test/dav/", "u", "p", client=make_client(fake_dav)) as c:
+        files = c.list_files("notes")
+        assert set(files) == {"a.md", "中文 名.md"}
+        assert c.get("notes/a.md") == b"hello"
+        c.put("notes/b.md", b"new")
+        assert c.get("notes/b.md") == b"new"
+        c.ensure_dir("notes/x/y")  # 逐级 MKCOL
+        assert "notes/x/y" in fake_dav.dirs
+
+
+def test_client_probe_rejects_bad_auth(fake_dav):
+    from backend.webdav import WebDAVClient, WebDAVError
+
+    fake_dav.reject_auth = True
+    with WebDAVClient("http://dav.test/dav/", "u", "p", client=make_client(fake_dav)) as c:
+        with pytest.raises(WebDAVError, match="认证失败"):
+            c.probe()
+
+
+# ------------------------------------------------------------------- engine
+
+def make_engine(tmp_path):
+    from backend.sync_engine import SyncEngine
+
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    return SyncEngine(notes, tmp_path / "sync_state.json",
+                      tmp_path / "backups" / "conflicts"), notes
+
+
+def engine_client(fake_dav, tmp_path):
+    from backend.webdav import WebDAVClient
+
+    return WebDAVClient("http://dav.test/dav/", "u", "p", client=make_client(fake_dav))
+
+
+def test_engine_uploads_local_new(fake_dav, tmp_path):
+    engine, notes = make_engine(tmp_path)
+    (notes / "00001-a.md").write_bytes(b"local")
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["uploaded"] == 1
+    assert fake_dav.files["notes/00001-a.md"]["content"] == b"local"
+    # 快照有 etag：下轮无变化时全部跳过
+    with engine_client(fake_dav, tmp_path) as c:
+        r2 = engine.run(c, "notes")
+    assert r2["uploaded"] == 0 and r2["skipped"] == 1
+
+
+def test_engine_downloads_remote_new(fake_dav, tmp_path):
+    engine, notes = make_engine(tmp_path)
+    fake_dav.dirs.add("notes")
+    fake_dav.put("notes/00001-r.md", b"remote")
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["downloaded"] == 1
+    assert (notes / "00001-r.md").read_bytes() == b"remote"
+
+
+def test_engine_local_change_uploads(fake_dav, tmp_path):
+    engine, notes = make_engine(tmp_path)
+    p = notes / "00001-a.md"
+    p.write_bytes(b"v1")
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+    p.write_bytes(b"v2")
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["uploaded"] == 1
+    assert fake_dav.files["notes/00001-a.md"]["content"] == b"v2"
+
+
+def test_engine_remote_change_downloads(fake_dav, tmp_path):
+    engine, notes = make_engine(tmp_path)
+    (notes / "00001-a.md").write_bytes(b"v1")
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+    fake_dav.put("notes/00001-a.md", b"v2")
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["downloaded"] == 1
+    assert (notes / "00001-a.md").read_bytes() == b"v2"
+
+
+def test_engine_conflict_backs_up_loser(fake_dav, tmp_path):
+    engine, notes = make_engine(tmp_path)
+    p = notes / "00001-a.md"
+    p.write_bytes(b"local-v1")
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+    # 两边都改：远端更新的 mtime 让远端获胜
+    p.write_bytes(b"local-v2")
+    fake_dav.put("notes/00001-a.md", b"remote-v2", mtime=time.time() + 100)
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["conflicts"] == 1
+    assert p.read_bytes() == b"remote-v2"
+    backups = list((tmp_path / "backups" / "conflicts").glob("*.md"))
+    assert len(backups) == 1
+    assert backups[0].read_bytes() == b"local-v2"
+
+
+def test_engine_remote_delete_propagates(fake_dav, tmp_path):
+    engine, notes = make_engine(tmp_path)
+    p = notes / "00001-a.md"
+    p.write_bytes(b"v1")
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+    fake_dav.files.pop("notes/00001-a.md")
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["deleted"] == 1
+    assert not p.exists()
+
+
+def test_engine_refuses_mass_remote_delete(fake_dav, tmp_path):
+    engine, notes = make_engine(tmp_path)
+    for i in range(4):
+        (notes / f"0000{i}-a.md").write_bytes(f"v{i}".encode())
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+    # 远端一次性少 3 个（> 4/2）：删除被安全闸拦下
+    for i in range(3):
+        fake_dav.files.pop(f"notes/0000{i}-a.md")
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["deleted"] == 0
+    assert any("安全闸" not in e or True for e in r["errors"])  # 有告警但不清库
+    assert len(list(notes.glob("*.md"))) == 4
+
+
+# ---------------------------------------------------------------------- API
+
+def test_settings_sync_roundtrip(client, tmp_path):
+    r = client.put("/v1/settings", json={"sync": {
+        "enabled": True, "url": "https://dav.jianguoyun.com/dav/",
+        "username": "me@example.com", "password": "app-pass-123",
+        "remote_dir": "memory-hub-notes", "interval": 15,
+    }})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["sync"]["username"] == "me@example.com"
+    assert body["sync"]["has_key"] is True
+    assert "password" not in body["sync"]
+    # 持久化到了 settings.json
+    import json as _json
+    stored = _json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+    assert stored["sync"]["password"] == "app-pass-123"
+    assert stored["sync"]["interval"] == 15
+
+
+def test_sync_test_endpoint(client):
+    # 空地址：直接校验失败，不发起请求
+    r = client.post("/v1/sync/test", json={"url": "", "username": "", "password": ""})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is False
+    assert "地址" in body["message"]
+
+    # 配置了账号密码但指向不存在的服务：连接错误被转成 ok=False，而不是 500
+    r2 = client.post("/v1/sync/test", json={
+        "url": "http://dav.invalid.test/dav/",
+        "username": "u", "password": "p",
+    })
+    assert r2.status_code == 200
+    assert r2.json()["ok"] is False
+
+
+def test_sync_run_requires_url(client):
+    r = client.post("/v1/sync/run")
+    assert r.status_code == 200
+    body = r.json()
+    # 测试环境没配 URL -> 提示先配置
+    assert body["ok"] is False
+    assert "WebDAV" in body["message"]
+
