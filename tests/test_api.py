@@ -632,3 +632,24 @@ def test_two_char_chinese_query_finds_note(client):
     assert r.status_code == 200
     assert r.json()["total"] >= 1, "两个字的中文查询也要能命中"
     assert any("健康" in x["title"] for x in r.json()["results"])
+
+
+def test_rotate_client_key_invalidates_old_key(client, tmp_path):
+    """更换访问密钥：旧密钥立即失效、新密钥可用、API_KEY.txt 同步。"""
+    new_key = "mk_" + "a" * 40
+    r = client.put("/v1/settings", json={"client_api_key": new_key})
+    assert r.status_code == 200
+
+    old = client.get("/v1/health", headers={"Authorization": f"Bearer {TEST_KEY}"})
+    assert old.status_code == 401, "旧密钥必须立即失效"
+
+    fresh = client.get("/v1/health", headers={"Authorization": f"Bearer {new_key}"})
+    assert fresh.status_code == 200, "新密钥应立即可用"
+
+    assert (tmp_path / "API_KEY.txt").read_text(encoding="utf-8") == new_key
+
+
+def test_short_client_key_rejected(client):
+    """密钥太短直接拒绝，避免弱口令。"""
+    r = client.put("/v1/settings", json={"client_api_key": "mk_short"})
+    assert r.status_code == 422

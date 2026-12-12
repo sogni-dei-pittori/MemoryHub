@@ -829,9 +829,13 @@
         </div>
         <div class="row2">
           <button class="btn btn-sm" onclick="copyKey()" data-tip="复制后可直接贴给其他 Agent">复制密钥</button>
-          <button class="btn btn-ghost btn-sm" onclick="location.reload()" data-tip="服务重启后密钥可能变化，刷新即可同步">刷新</button>
+          <button class="btn btn-ghost btn-sm" onclick="rotateKey()"
+                  data-tip="生成新密钥并立即生效，旧密钥随即失效">更换密钥</button>
         </div>
-        <div class="note-line">调用时附带 <code>Authorization: Bearer &lt;密钥&gt;</code></div>
+        <div class="note-line">
+          调用时附带 <code>Authorization: Bearer &lt;密钥&gt;</code><br>
+          密钥也会写入 <code>data/API_KEY.txt</code>；更换后旧密钥立即不可用。
+        </div>
       </div>
     </details>
 
@@ -1628,6 +1632,42 @@ async function reindex() {
 }
 
 /* ================= 密钥 ================= */
+// 生成 mk_ 前缀的随机密钥（base64url，无填充），长度满足后端 >=16 位的要求
+function randomKey() {
+  const bytes = new Uint8Array(32);
+  (window.crypto || window.msCrypto).getRandomValues(bytes);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  const body = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return 'mk_' + body;
+}
+
+function rotateKey() {
+  if (window.MH_DEMO) {
+    toast('演示版不涉及真实密钥', 'warning');
+    return;
+  }
+  confirmDialog(
+    '更换后旧密钥立即失效，所有已接入的 Agent / 脚本都要同步修改。确定更换吗？',
+    async () => {
+      const next = randomKey();
+      try {
+        await api('/v1/settings', {
+          method: 'PUT',
+          body: JSON.stringify({ client_api_key: next })
+        });
+        currentKey = next;
+        sessionStorage.setItem('mh_key', next);
+        $('apiKey').value = next;
+        toast('新密钥已生效，旧密钥立即失效', 'success');
+      } catch (e) {
+        toast('更换失败，旧密钥仍然有效', 'error');
+      }
+    },
+    '⟳'
+  );
+}
+
 function copyKey() {
   const v = currentKey;
   if (!v) { toast('未获取到密钥，请刷新页面', 'warning'); return; }
