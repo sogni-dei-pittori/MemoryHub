@@ -1,4 +1,8 @@
 data/
+# 本地 Docker 部署的持久化目录（含密钥与索引），不提交
+docker-data/
+# 本机专用的 compose 覆盖文件（里面的挂载路径是本机绝对路径）
+docker-compose.local.yml
 *.db
 *.db-wal
 *.db-shm
