@@ -460,11 +460,18 @@ def test_security_headers_present(client):
     assert "frame-ancestors 'none'" in (r.headers.get("content-security-policy") or "")
 
 
-def test_index_does_not_leak_absolute_path(client):
+def test_index_shows_absolute_paths(client):
+    """提示里的路径必须拼成绝对路径：直接复制进文件管理器地址栏就能定位。"""
     body = client.get("/").text
     assert "{{KEY_PATH}}" not in body
-    assert "data/API_KEY.txt" in body
-    assert "C:\\Users" not in body, "页面不应暴露本机用户目录"
+    assert "{{NOTES_DIR}}" not in body
+    from backend import settings as settings_mod
+
+    key_path = settings_mod.key_file()
+    assert key_path.is_absolute()
+    assert str(key_path) in body
+    # 测试里 settings 和 db 同在 tmp_path，notes 目录即 key 文件的同级 notes/
+    assert str(key_path.parent / "notes") in body
 
 
 def test_blank_tags_row_does_not_break_filter(client):

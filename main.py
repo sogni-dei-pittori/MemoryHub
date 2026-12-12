@@ -34,7 +34,7 @@ from backend.routes import notes as notes_route
 from backend.routes import search as search_route
 from backend.routes import settings as settings_route
 
-KEY_FILE_REL = "data/API_KEY.txt"
+
 
 
 @asynccontextmanager
@@ -166,11 +166,10 @@ def create_app(settings: dict | None = None, db_path: str | Path | None = None) 
             # The access key itself is never injected: a page on another
             # localhost port could read it. Only the file location is public.
             html = (frontend_dir / "index.html").read_text(encoding="utf-8")
-            try:
-                shown = settings_mod.key_file().relative_to(ROOT).as_posix()
-            except ValueError:
-                shown = KEY_FILE_REL
-            html = html.replace("{{KEY_PATH}}", shown)
+            # 提示一律用绝对路径：相对路径对第一次使用的人没有意义，
+            # 复制进文件管理器地址栏也定位不到文件
+            html = html.replace("{{KEY_PATH}}", str(settings_mod.key_file()))
+            html = html.replace("{{NOTES_DIR}}", str(notes_path))
             return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     return app

@@ -385,7 +385,7 @@
   @keyframes pulse { 50% { opacity: .25; } }
 
   .note-line { font-size: 11px; line-height: 1.55; color: var(--muted); }
-  .note-line code { font-family: var(--font-mono); color: var(--signal); font-size: 10.5px; }
+  .note-line code { font-family: var(--font-mono); color: var(--signal); font-size: 10.5px; word-break: break-all; }
 
   /* ============ 分类 ============ */
   .sect-caption {
@@ -842,7 +842,7 @@
       </summary>
       <div class="sect-body">
         <div class="note-line">
-          笔记存放在 <code>data/notes/</code>，一条一个 <code>.md</code>。<br>
+          笔记存放在 <code>{{NOTES_DIR}}</code>，一条一个 <code>.md</code>。<br>
           把这个目录放进坚果云 / OneDrive / Syncthing 即可多端同步。
         </div>
         <div class="row2">
