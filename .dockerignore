@@ -1,0 +1,15 @@
+data/
+tests/
+.git/
+.gitignore
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+*.db
+*.db-wal
+*.db-shm
+# 容器内的 config.yaml 由 deploy/entrypoint.sh 生成，不打包本机配置
+config.yaml
+*.log

@@ -1,0 +1,27 @@
+# Caddy 自动申请并续期 HTTPS 证书（需要域名已解析到本机，且 80/443 端口放通）
+# 只把 app 暴露给 Caddy，容器本身不开公网端口
+{$MH_DOMAIN} {
+	encode zstd gzip
+
+	# 笔记正文可能较长，放宽请求体
+	request_body {
+		max_size 10MB
+	}
+
+	reverse_proxy app:8765 {
+		# 保留原始 Host，TrustedHost 白名单才能匹配上
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+	}
+
+	header {
+		-Server
+	}
+}
+
+# 没有域名、只想用 http://IP 临时访问时，注释掉上面整段，改用下面这段：
+# :80 {
+# 	reverse_proxy app:8765 {
+# 		header_up Host {host}
+# 	}
+# }

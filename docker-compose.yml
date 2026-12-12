@@ -1,0 +1,54 @@
+# 一键部署：docker compose up -d --build
+# 部署前把 .env.example 复制成 .env 并填上域名
+services:
+  app:
+    build: .
+    image: memory-hub:latest
+    restart: unless-stopped
+    environment:
+      MH_DOMAIN: ${MH_DOMAIN:-}
+      MH_PORT: "8765"
+      MH_ALLOWED_HOSTS: ${MH_ALLOWED_HOSTS:-127.0.0.1,localhost}
+      MH_NOTES_DIR: /app/data/notes
+      MH_DB_PATH: /app/data/memory.db
+    volumes:
+      # 笔记、SQLite 索引、settings.json、API_KEY.txt、备份全在这里
+      - mh_data:/app/data
+    expose:
+      - "8765"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8765/', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    networks:
+      - web
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      # 必填：域名（留空会启动失败，避免把没证书的站点顶到公网）
+      MH_DOMAIN: ${MH_DOMAIN:?请先在 .env 里设置 MH_DOMAIN=你的域名}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - web
+
+volumes:
+  mh_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  web:

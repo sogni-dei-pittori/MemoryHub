@@ -6,3 +6,5 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+# 真实部署时填的域名/配置，不要提交
+.env
