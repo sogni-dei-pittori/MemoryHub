@@ -355,4 +355,4 @@ FTS 用 trigram 分词，3 字以上走索引；2 字词退化为整库 LIKE（�
 
 ## 许可
 
-暂未附带 LICENSE 文件，如需开源请自行选择（例如 MIT）。
+本项目采用 [MIT 许可证](LICENSE)。
