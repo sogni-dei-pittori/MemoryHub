@@ -73,7 +73,9 @@ memory_hub/
 │   └── routes/              # notes / search / ingest / settings / admin / cloud
 ├── frontend/index.html      # 单文件前端（深色档案馆主题）
 ├── frontend-demo/           # 构建产物：静态交互演示版
-├── scripts/build_demo.py    # 生成演示版（fetch 层 mock，逻辑不改）
+├── scripts/
+│   ├── build_demo.py        # 生成演示版（fetch 层 mock，逻辑不改）
+│   └── memhub.ps1           # 命令行封装：检索 / 读写 / 删除
 ├── deploy/
 │   ├── entrypoint.sh                    # 容器启动时按环境变量生成 config.yaml
 │   ├── docker-compose.standalone.yml    # 单容器（NAS / 局域网 / 本机 Docker）
@@ -99,6 +101,7 @@ data/
 ├── settings.json              ← AI / 同步配置 + 访问密钥
 ├── API_KEY.txt                ← 当前访问密钥（明文，方便 Agent 读取）
 ├── sync_state.json            ← 云同步快照（etag + 内容哈希）
+├── logs/                      ← 无控制台运行时（pythonw / 开机自启）的日志，超 5MB 滚动
 └── backups/                   ← .db 快照、sync-conflicts/ 冲突副本
 ```
 
@@ -403,6 +406,8 @@ print(call("/v1/search", {"q": "健壮", "top_k": 3}))
 密钥读取顺序：`MEMORY_HUB_KEY` 环境变量 → `%USERPROFILE%\.memory-hub\api-key.txt` → 仓库 `data\API_KEY.txt`。
 服务地址默认 `http://127.0.0.1:8765`，跨机器用 `-BaseUrl` 参数或 `MEMORY_HUB_BASE` 环境变量覆盖。
 删除必须显式加 `-Force`。
+
+---
 
 ## 备份与恢复
 
