@@ -387,6 +387,23 @@ print(call("/v1/search", {"q": "健壮", "top_k": 3}))
 
 ---
 
+### 命令行封装
+
+`scripts/memhub.ps1` 把上面的接口包成了命令，Windows PowerShell 5.1 与 PowerShell 7 都能跑：
+
+```powershell
+.\.scripts\memhub.ps1 search -Query "关键词" -TopK 5
+.\.scripts\memhub.ps1 get -Id 4
+.\.scripts\memhub.ps1 list -Limit 20 -FilterCategory 技术
+.\.scripts\memhub.ps1 save -Title "标题" -Category 技术 -Tags "a,b" -ContentFile .\note.md
+.\.scripts\memhub.ps1 update -Id 4 -ContentFile .\note.md
+.\.scripts\memhub.ps1 delete -Id 4 -Force
+```
+
+密钥读取顺序：`MEMORY_HUB_KEY` 环境变量 → `%USERPROFILE%\.memory-hub\api-key.txt` → 仓库 `data\API_KEY.txt`。
+服务地址默认 `http://127.0.0.1:8765`，跨机器用 `-BaseUrl` 参数或 `MEMORY_HUB_BASE` 环境变量覆盖。
+删除必须显式加 `-Force`。
+
 ## 备份与恢复
 
 | 场景 | 做法 |
