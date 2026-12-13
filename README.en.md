@@ -78,6 +78,8 @@ memory_hub/
 ├── scripts/
 │   ├── build_demo.py        # generates the demo (fetches mocked, logic untouched)
 │   └── memhub.ps1           # CLI wrapper: search / read / write / delete
+├── skills/
+│   └── memory-hub-knowledge/SKILL.md   # self-contained skill for other AI agents
 ├── deploy/
 │   ├── entrypoint.sh                    # generates config.yaml from env vars in containers
 │   ├── docker-compose.standalone.yml    # single container (NAS / LAN / local Docker)

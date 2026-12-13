@@ -78,6 +78,8 @@ memory_hub/
 ├── scripts/
 │   ├── build_demo.py        # 生成演示版（fetch 层 mock，逻辑不改）
 │   └── memhub.ps1           # 命令行封装：检索 / 读写 / 删除
+├── skills/
+│   └── memory-hub-knowledge/SKILL.md   # 给其他 AI / Agent 的通用技能说明（自包含）
 ├── deploy/
 │   ├── entrypoint.sh                    # 容器启动时按环境变量生成 config.yaml
 │   ├── docker-compose.standalone.yml    # 单容器（NAS / 局域网 / 本机 Docker）
