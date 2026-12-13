@@ -34,7 +34,13 @@ if (-not (Test-Path $python)) {
     $python = $fallback
 }
 
-$action = New-ScheduledTaskAction -Execute $python -Argument ('"' + $main + '"') -WorkingDirectory $ProjectDir
+# 不用 pythonw：它把 sys.stdout 置空，服务启动时的 print 直接抛异常退出。
+# 这里用 powershell -WindowStyle Hidden 包一层：窗口不可见，标准输出仍然可用。
+$inner = "& '$python' '$main'; exit `$LASTEXITCODE"
+
+$action = New-ScheduledTaskAction -Execute "powershell.exe" `
+    -Argument ('-NoProfile -WindowStyle Hidden -Command "' + $inner + '"') `
+    -WorkingDirectory $ProjectDir
 
 # 当前用户登录时启动：服务以该身份运行，才能读写自己的 data 目录和网盘目录
 $user = "$env:USERDOMAIN\$env:USERNAME"
