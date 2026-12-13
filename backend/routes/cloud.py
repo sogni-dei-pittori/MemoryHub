@@ -29,9 +29,11 @@ RUN_TIMEOUT = 120.0
 
 
 class SyncTestPayload(BaseModel):
+    """测试连接时允许临时覆盖已保存的配置，方便「先试再存」。"""
     url: str = Field(default="", max_length=500)
     username: str = Field(default="", max_length=200)
     password: str = Field(default="", max_length=200)
+    remote_dir: str = Field(default="", max_length=200)
 
 
 def _engine(app) -> SyncEngine:
@@ -130,6 +132,9 @@ def test_sync(payload: SyncTestPayload, request: Request, _: str = Depends(verif
         cfg["username"] = payload.username
     if payload.password:
         cfg["password"] = payload.password
+    if payload.remote_dir.strip():
+        # 请求体优先于已保存配置：用户可能正在页面上试填目录，还没点保存
+        cfg["remote_dir"] = payload.remote_dir.strip().strip("/")
 
     if not (cfg.get("url") or "").strip():
         return {"ok": False, "message": "请先填写服务器地址"}

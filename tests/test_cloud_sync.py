@@ -398,6 +398,73 @@ def test_settings_sync_partial_update_keeps_other_fields(client):
     assert body["has_key"] is True
 
 
+def test_sync_test_honours_request_remote_dir(client, monkeypatch):
+    """请求体里的 remote_dir 要优先于已保存配置：页面上可以边填边测。"""
+    from backend.routes import cloud as cloud_route
+
+    checked: list[str] = []
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def probe(self):
+            return None
+
+        def dir_exists(self, path):
+            checked.append(path)
+            return path == "new-dir"
+
+    monkeypatch.setattr(cloud_route, "_client_of", lambda cfg, timeout=60.0: FakeClient())
+
+    client.put("/v1/settings", json={"sync": {
+        "url": "https://dav.example.com/dav/", "username": "u", "password": "p",
+        "remote_dir": "saved-dir",
+    }})
+
+    r = client.post("/v1/sync/test", json={"remote_dir": "new-dir"})
+    body = r.json()
+    assert body["ok"] is True
+    assert "new-dir" in body["message"] and "已存在" in body["message"]
+    assert checked == ["new-dir"]
+
+    # 不传 remote_dir 时回落到已保存的目录
+    r2 = client.post("/v1/sync/test", json={})
+    assert "saved-dir" in r2.json()["message"]
+    assert checked == ["new-dir", "saved-dir"]
+
+
+def test_sync_test_strips_leading_slash(client, monkeypatch):
+    """手填 /notes/ 这种带斜杠的目录也要能对上。"""
+    from backend.routes import cloud as cloud_route
+
+    checked: list[str] = []
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def probe(self):
+            return None
+
+        def dir_exists(self, path):
+            checked.append(path)
+            return True
+
+    monkeypatch.setattr(cloud_route, "_client_of", lambda cfg, timeout=60.0: FakeClient())
+    client.put("/v1/settings", json={"sync": {
+        "url": "https://dav.example.com/dav/", "username": "u", "password": "p",
+    }})
+    client.post("/v1/sync/test", json={"remote_dir": "/notes/"})
+    assert checked == ["notes"]
+
+
 def test_chinese_phrase_search_falls_back_to_bigrams(client):
     """「怎么检索记忆」这类无空格长查询应通过 2 字滑窗命中。"""
     client.post("/v1/notes", json={

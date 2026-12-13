@@ -1,7 +1,10 @@
 data/
+docker-data/
+frontend-demo/
 tests/
 .git/
 .gitignore
+.env
 __pycache__/
 **/__pycache__/
 *.pyc

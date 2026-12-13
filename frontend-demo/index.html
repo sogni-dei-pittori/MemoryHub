@@ -1766,7 +1766,11 @@ async function testSync() {
   try {
     const r = await api('/v1/sync/test', {
       method: 'POST',
-      body: JSON.stringify({ url: cfg.url, username: cfg.username, password: cfg.password })
+      // remote_dir 单独取输入框原值：留空就由后端沿用已保存的目录
+      body: JSON.stringify({
+        url: cfg.url, username: cfg.username, password: cfg.password,
+        remote_dir: $('syncRemoteDir').value.trim()
+      })
     });
     if (r.ok) {
       setPill('syncPill', 'ok', '连接成功');

@@ -298,6 +298,18 @@ tailscale ip -4        # 拿到这台机器的 100.x.y.z
 
 好处是完全没有公网入口，别人扫不到；想再要个 HTTPS 域名可以用 `tailscale serve`。手机装同一个客户端就能随时打开。
 
+### 打包分发
+
+**不要直接压缩工作目录**：`data/settings.json` 里有模型 Key 明文，`docker-data/` 里有访问密钥和数据库，压进去就等于公开。
+
+用 git 打包，天然只含被跟踪的文件：
+
+```bash
+git archive --format=zip -o memory-hub-0.4.0.zip HEAD
+```
+
+`data/`、`docker-data/`、`.env`、`.venv/`、`__pycache__/` 都不在版本库里，所以不会进包。
+
 ---
 
 ## 静态演示版
@@ -339,7 +351,7 @@ Authorization: Bearer <data/API_KEY.txt 里的密钥>
 | GET | `/v1/settings/reindex/status` | 重建进度 |
 | POST | `/v1/sync/run` | 触发一次云同步 |
 | GET | `/v1/sync/status` | 同步状态与上次报告 |
-| POST | `/v1/sync/test` | 测试 WebDAV 连通性 |
+| POST | `/v1/sync/test` | 测试 WebDAV 连通性（请求体可临时覆盖 url / 账号 / 目录，留空用已保存的） |
 | GET | `/v1/sync/browse` | 列出远端目录 |
 | GET | `/v1/admin/stats` | 笔记数、索引行数、完整性 |
 | GET | `/v1/admin/export` | 导出 ZIP |
