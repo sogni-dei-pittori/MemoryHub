@@ -1,0 +1,53 @@
+# Cloudflare Tunnel 部署：不开放服务器任何入站端口，也不申请证书
+#
+# 适用：家宽没有公网 IP、云主机不想暴露 80/443、或只想给固定设备访问
+#
+# 准备（Cloudflare 后台 → Zero Trust → Networks → Tunnels → 创建隧道）：
+#   1. 添加一个 Public Hostname，例如 notes.example.com，指向 http://app:8765
+#   2. 复制隧道 Token，写进项目根目录 .env：
+#        CLOUDFLARE_TUNNEL_TOKEN=eyJh...
+#        MH_DOMAIN=notes.example.com
+#
+# 启动：docker compose -f deploy/docker-compose.tunnel.yml up -d --build
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: memory-hub:latest
+    container_name: memory-hub
+    restart: unless-stopped
+    environment:
+      MH_HOST: "0.0.0.0"
+      MH_PORT: "8765"
+      # cloudflared 会透传原始 Host，域名必须进白名单，否则 400
+      MH_DOMAIN: ${MH_DOMAIN:?请先在 .env 里设置 MH_DOMAIN=你的域名}
+      MH_ALLOWED_HOSTS: ${MH_ALLOWED_HOSTS:-127.0.0.1,localhost}
+      MH_NOTES_DIR: /app/data/notes
+      MH_DB_PATH: /app/data/memory.db
+    volumes:
+      - ${MH_DATA_HOST_DIR:-../docker-data}:/app/data
+    expose:
+      - "8765"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8765/', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    networks:
+      - web
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: memory-hub-tunnel
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:?请先在 .env 里设置 CLOUDFLARE_TUNNEL_TOKEN}
+    networks:
+      - web
+
+networks:
+  web:

@@ -1,0 +1,62 @@
+﻿# 注册「登录后自动启动 Memory Hub」的 Windows 计划任务
+# 不依赖 nssm 之类的第三方工具，也不需要管理员权限。
+#
+# 用法（在项目根目录）：
+#   powershell -ExecutionPolicy Bypass -File deploy\windows\install-autostart.ps1
+# 可选参数：
+#   -ProjectDir D:\code\memory_hub   项目不在默认位置时指定
+#   -TaskName MemoryHub              任务名冲突时改名
+param(
+    [string]$TaskName = "MemoryHub",
+    [string]$ProjectDir = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+# 默认按脚本位置推断项目根：deploy\windows -> deploy -> 项目根
+if (-not $ProjectDir) {
+    $ProjectDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+}
+
+$python = Join-Path $ProjectDir ".venv\Scripts\python.exe"
+$main   = Join-Path $ProjectDir "main.py"
+
+if (-not (Test-Path $python)) {
+    throw "找不到虚拟环境：$python`n先执行 python -m venv .venv 和 pip install -r requirements.txt"
+}
+if (-not (Test-Path $main)) {
+    throw "找不到入口文件：$main`n用 -ProjectDir 指定项目根目录"
+}
+
+$action = New-ScheduledTaskAction -Execute $python -Argument ('"' + $main + '"') -WorkingDirectory $ProjectDir
+
+# 当前用户登录时启动：服务以该身份运行，才能读写自己的 data 目录和网盘目录
+$user = "$env:USERDOMAIN\$env:USERNAME"
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+
+$settings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -StartWhenAvailable `
+    -MultipleInstances IgnoreNew `
+    -RestartCount 3 `
+    -RestartInterval (New-TimeSpan -Minutes 1) `
+    -ExecutionTimeLimit ([TimeSpan]::Zero)
+
+Register-ScheduledTask `
+    -TaskName $TaskName `
+    -Action $action `
+    -Trigger $trigger `
+    -Settings $settings `
+    -Description "Memory Hub 个人知识库：登录后自动启动" `
+    -Force | Out-Null
+
+Start-ScheduledTask -TaskName $TaskName
+Start-Sleep -Seconds 2
+
+Write-Host "已注册计划任务：$TaskName"
+Write-Host "  程序：$python"
+Write-Host "  目录：$ProjectDir"
+Write-Host "  状态：$((Get-ScheduledTask -TaskName $TaskName).State)"
+Write-Host ""
+Write-Host "端口和监听地址在 config.yaml 里改；日志用 Get-ScheduledTaskInfo 看，或直接前台跑 python main.py 观察。"

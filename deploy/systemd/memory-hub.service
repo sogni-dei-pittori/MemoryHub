@@ -1,0 +1,40 @@
+# Linux 常驻服务（systemd）
+#
+# 安装：
+#   sudo cp deploy/systemd/memory-hub.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now memory-hub
+# 查看：
+#   systemctl status memory-hub
+#   journalctl -u memory-hub -f
+#
+# 默认假设项目在 /opt/memory-hub、用 /opt/memory-hub/.venv 里的 Python。
+# 装在别处就把下面两行的路径改掉（WorkingDirectory 与 ExecStart）。
+
+[Unit]
+Description=Memory Hub 个人知识库
+Documentation=https://github.com/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 想用专门的低权限账号就跑下面这行，并 chown -R memoryhub /opt/memory-hub/data
+#User=memoryhub
+WorkingDirectory=/opt/memory-hub
+ExecStart=/opt/memory-hub/.venv/bin/python main.py
+Environment=PYTHONUNBUFFERED=1
+# 崩溃后自动拉起；连续失败 5 次进入 failed，避免无意义重启
+Restart=always
+RestartSec=3
+
+# 基础加固：系统目录只读，仅 data 可写
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ReadWritePaths=/opt/memory-hub/data
+
+[Install]
+WantedBy=multi-user.target

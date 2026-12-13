@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+macOS 常驻服务（launchd）
+
+安装：
+  cp deploy/macos/com.memoryhub.app.plist ~/Library/LaunchAgents/
+  # 把文件里的 /opt/memory-hub 换成你的项目绝对路径
+  launchctl load ~/Library/LaunchAgents/com.memoryhub.app.plist
+
+查看 / 停止：
+  launchctl list | grep memoryhub
+  launchctl unload ~/Library/LaunchAgents/com.memoryhub.app.plist
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.memoryhub.app</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/memory-hub/.venv/bin/python</string>
+        <string>main.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/opt/memory-hub</string>
+
+    <!-- 登录后自启，退出后自动拉起 -->
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/opt/memory-hub/data/memory-hub.log</string>
+    <key>StandardErrorPath</key>
+    <string>/opt/memory-hub/data/memory-hub.err.log</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+    </dict>
+</dict>
+</plist>

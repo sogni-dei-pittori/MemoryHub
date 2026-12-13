@@ -74,9 +74,15 @@ memory_hub/
 ├── frontend/index.html      # 单文件前端（深色档案馆主题）
 ├── frontend-demo/           # 构建产物：静态交互演示版
 ├── scripts/build_demo.py    # 生成演示版（fetch 层 mock，逻辑不改）
-├── deploy/entrypoint.sh     # 容器启动时按环境变量生成 config.yaml
+├── deploy/
+│   ├── entrypoint.sh                    # 容器启动时按环境变量生成 config.yaml
+│   ├── docker-compose.standalone.yml    # 单容器（NAS / 局域网 / 本机 Docker）
+│   ├── docker-compose.tunnel.yml        # Cloudflare Tunnel（不开入站端口）
+│   ├── systemd/memory-hub.service       # Linux 常驻服务
+│   ├── macos/com.memoryhub.app.plist    # macOS launchd
+│   └── windows/                         # Windows 计划任务（装机自启 / 卸载）
 ├── Dockerfile
-├── docker-compose.yml
+├── docker-compose.yml       # 云主机：应用 + Caddy 自动 HTTPS
 ├── Caddyfile
 └── tests/
 ```
@@ -158,9 +164,35 @@ summary: 少油少盐，多喝水。
 
 ## 部署
 
+同一套代码，按「跑在哪」选装法，差别只在监听地址、Host 白名单和存储路径：
+
+| 方式 | 适合 | 对外暴露 | 数据位置 | 入口 |
+| --- | --- | --- | --- | --- |
+| 本机直接跑 | 自己电脑随手用 | 无 | 项目内 `data/` | `python main.py` |
+| 开机自启 | 想一直挂着、不想每次手动开 | 无 | 项目内 `data/` | `deploy/windows` `deploy/macos` `deploy/systemd` |
+| 局域网 | 手机、平板、另一台电脑同网访问 | 内网 | `data/` | 改 `host` 与 `allowed_hosts` |
+| NAS / 家庭服务器 | 7×24 常开，数据自己拿着 | 内网 | 宿主机目录挂载 | `deploy/docker-compose.standalone.yml` |
+| 云主机 + 域名 | 想在任意地点打开 | 公网 HTTPS | Docker 卷 | `docker-compose.yml` |
+| Cloudflare Tunnel | 家宽没公网 IP、不想开端口 | 公网 HTTPS，零入站端口 | 宿主机目录挂载 | `deploy/docker-compose.tunnel.yml` |
+| Tailscale | 只给固定几台设备用 | 私有网络 | 任选 | 宿主机装客户端 |
+
+**不建议**：Serverless / 纯静态托管跑后端。它需要持久的本地文件系统存 Markdown 和 SQLite，函数实例没有持久盘；静态托管只能放 `frontend-demo/` 演示版。
+
+选型：家里有常开的 NAS 或小主机 → 单容器；要公网且有域名 → 云主机 + Caddy；要公网但不想暴露端口 → Cloudflare Tunnel；只给自己几台设备 → Tailscale。
+
 ### 本机
 
 `python main.py`，默认只监听 `127.0.0.1`。
+
+### 开机自启
+
+| 平台 | 做法 |
+| --- | --- |
+| Windows | `powershell -ExecutionPolicy Bypass -File deploy\windows\install-autostart.ps1` |
+| macOS | 拷 `deploy/macos/com.memoryhub.app.plist` 到 `~/Library/LaunchAgents/`，改掉里面的项目路径，再 `launchctl load` |
+| Linux | 拷 `deploy/systemd/memory-hub.service` 到 `/etc/systemd/system/`，改掉路径后 `systemctl enable --now memory-hub` |
+
+三个文件都是「用项目内 `.venv` 的 Python 直接跑 `main.py`」，项目搬家后要同步改路径。Windows 用计划任务实现，不需要管理员权限也不需要装 nssm；取消用 `deploy\windows\uninstall-autostart.ps1`。
 
 ### 局域网
 
@@ -175,7 +207,7 @@ server:
     - 192.168.1.20      # 别人访问时用的 IP
 ```
 
-### 公网 / 内网穿透
+### 公网（自备域名与反向代理）
 
 必须套 HTTPS（密钥是明文 Bearer token）；反代要透传 Host，并把域名写进 `allowed_hosts`。
 
@@ -185,7 +217,7 @@ server:
   allowed_hosts: ["127.0.0.1", "localhost", "notes.example.com"]
 ```
 
-### Docker（推荐给云主机）
+### 云主机 + 域名（Docker + Caddy）
 
 ```bash
 cp .env.example .env      # 填 MH_DOMAIN=notes.example.com
@@ -205,6 +237,66 @@ docker compose logs -f app          # 看日志
 docker compose restart app          # 重启
 docker compose down                 # 停止（卷保留）
 ```
+
+### NAS / 家庭服务器（单容器）
+
+群晖、威联通、树莓派、旧笔记本都适用：不要 Caddy、不要域名，一个容器跑起来。
+
+```bash
+# 项目根目录执行
+docker compose -f deploy/docker-compose.standalone.yml up -d --build
+```
+
+默认挂载 `data/notes`（笔记）和 `docker-data`（索引 / 配置 / 密钥），都在项目目录内。要放到别的盘就写进 `.env`：
+
+```dotenv
+MH_NOTES_HOST_DIR=/volume1/docker/memory-hub/notes
+MH_DATA_HOST_DIR=/volume1/docker/memory-hub/data
+MH_PORT=8765
+MH_ALLOWED_HOSTS=127.0.0.1,localhost,192.168.1.20
+```
+
+- 群晖「Container Manager」可以直接导入这个 compose 文件；威联通用「应用程序」→ 创建
+- 数据在宿主机目录里，备份就是拷文件夹，容器删了也不丢
+- arm64（树莓派、部分 NAS）上 sqlite-vec 的预编译轮子可能缺失，装不上会自动降级为纯关键词检索，不影响笔记
+
+### Cloudflare Tunnel（不想开公网端口）
+
+服务器不开放任何入站端口，由 `cloudflared` 主动向外建连，Cloudflare 负责证书。
+
+1. Cloudflare 后台 → Zero Trust → Networks → Tunnels → 创建隧道
+2. 添加 Public Hostname，例如 `notes.example.com` → `http://app:8765`
+3. 把 Token 和域名写进项目根目录 `.env`：
+
+```dotenv
+CLOUDFLARE_TUNNEL_TOKEN=eyJh...
+MH_DOMAIN=notes.example.com
+```
+
+4. 启动：
+
+```bash
+docker compose -f deploy/docker-compose.tunnel.yml up -d --build
+```
+
+域名必须填进 `MH_DOMAIN`：隧道会透传原始 Host，漏配会被 Host 白名单拦成 400。
+
+### Tailscale（只给自己几台设备）
+
+宿主机装 Tailscale 客户端，设备加入同一个 tailnet，然后直接访问它的 100.x 地址：
+
+```yaml
+# config.yaml
+server:
+  host: 0.0.0.0
+  allowed_hosts: ["127.0.0.1", "localhost", "100.101.102.103"]   # 填 tailscale ip -4 的输出
+```
+
+```bash
+tailscale ip -4        # 拿到这台机器的 100.x.y.z
+```
+
+好处是完全没有公网入口，别人扫不到；想再要个 HTTPS 域名可以用 `tailscale serve`。手机装同一个客户端就能随时打开。
 
 ---
 
