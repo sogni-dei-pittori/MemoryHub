@@ -228,7 +228,7 @@ docker compose logs app | grep 访问密钥     # 首次启动生成的密钥
 - 只有 Caddy 对外暴露 80/443，应用容器不映射宿主端口
 - 证书自动申请续期，数据落在 `mh_data` 卷（`/app/data`）
 - `deploy/entrypoint.sh` 会在启动时按环境变量生成 `config.yaml`，镜像内不含本机路径
-- 建议 amd64 架构（sqlite-vec 的 arm64 轮子可能不齐）
+- amd64 / arm64 都能装（sqlite-vec 提供 manylinux 轮子）；不要换 Alpine 基础镜像，musl 下没有轮子
 
 常用命令：
 
@@ -258,7 +258,7 @@ MH_ALLOWED_HOSTS=127.0.0.1,localhost,192.168.1.20
 
 - 群晖「Container Manager」可以直接导入这个 compose 文件；威联通用「应用程序」→ 创建
 - 数据在宿主机目录里，备份就是拷文件夹，容器删了也不丢
-- arm64（树莓派、部分 NAS）上 sqlite-vec 的预编译轮子可能缺失，装不上会自动降级为纯关键词检索，不影响笔记
+- arm64（树莓派、部分 NAS）也有预编译轮子；但没有向量模型时本来就只走关键词检索，不影响笔记
 
 ### Cloudflare Tunnel（不想开公网端口）
 

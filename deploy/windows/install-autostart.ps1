@@ -21,11 +21,17 @@ if (-not $ProjectDir) {
 $python = Join-Path $ProjectDir ".venv\Scripts\python.exe"
 $main   = Join-Path $ProjectDir "main.py"
 
-if (-not (Test-Path $python)) {
-    throw "找不到虚拟环境：$python`n先执行 python -m venv .venv 和 pip install -r requirements.txt"
-}
 if (-not (Test-Path $main)) {
     throw "找不到入口文件：$main`n用 -ProjectDir 指定项目根目录"
+}
+if (-not (Test-Path $python)) {
+    # 没建虚拟环境就退回系统 PATH 里的 python，但依赖必须已经装在那个解释器里
+    $fallback = (Get-Command python -ErrorAction SilentlyContinue).Source
+    if (-not $fallback) {
+        throw "既没有 $python，PATH 里也找不到 python。先执行 python -m venv .venv 和 pip install -r requirements.txt"
+    }
+    Write-Host "提示：未找到项目内虚拟环境，改用 $fallback" -ForegroundColor Yellow
+    $python = $fallback
 }
 
 $action = New-ScheduledTaskAction -Execute $python -Argument ('"' + $main + '"') -WorkingDirectory $ProjectDir
@@ -52,11 +58,16 @@ Register-ScheduledTask `
     -Force | Out-Null
 
 Start-ScheduledTask -TaskName $TaskName
-Start-Sleep -Seconds 2
+Start-Sleep -Seconds 3
 
+$info = Get-ScheduledTaskInfo -TaskName $TaskName
 Write-Host "已注册计划任务：$TaskName"
 Write-Host "  程序：$python"
 Write-Host "  目录：$ProjectDir"
 Write-Host "  状态：$((Get-ScheduledTask -TaskName $TaskName).State)"
+if ($info.LastTaskResult -ne 0 -and $info.LastTaskResult -ne 267009) {
+    Write-Host "  注意：上次运行返回 $($info.LastTaskResult)，多半是端口被占用或依赖没装好。" -ForegroundColor Yellow
+    Write-Host "        先手动执行一次：cd $ProjectDir; & '$python' main.py" -ForegroundColor Yellow
+}
 Write-Host ""
 Write-Host "端口和监听地址在 config.yaml 里改；日志用 Get-ScheduledTaskInfo 看，或直接前台跑 python main.py 观察。"

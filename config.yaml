@@ -14,9 +14,6 @@ server:
     - 127.0.0.1
     - localhost
 
-  # 如果通过公网域名访问，把完整 origin 填上用于 CORS：
-  # public_origin: "https://notes.example.com"
-
 storage:
   # Markdown 文件是真相源，默认放在项目自己的 data/notes 下。
   # 多端同步请优先用界面里的「云端同步（WebDAV）」；

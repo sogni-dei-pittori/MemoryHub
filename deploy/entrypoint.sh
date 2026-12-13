@@ -33,10 +33,8 @@ HOSTS_YAML=$(printf '%s' "$MH_ALLOWED_HOSTS" | awk -F',' '{
   echo "  host: ${MH_HOST}"
   echo "  port: ${MH_PORT}"
   echo "  allowed_hosts:"
-  printf '%s' "$HOSTS_YAML"
-  if [ -n "${MH_PUBLIC_ORIGIN:-}" ]; then
-    echo "  public_origin: \"${MH_PUBLIC_ORIGIN}\""
-  fi
+  # printf 补上结尾换行：漏掉会把下一行的内容粘到最后一个列表项上
+  printf '%s\n' "$HOSTS_YAML"
   echo ""
   echo "storage:"
   echo "  notes_dir: \"${MH_NOTES_DIR}\""

@@ -91,11 +91,18 @@ SETTINGS = {
 
 
 def demo_zip_b64() -> str:
-    """导出的示例 ZIP（纯演示，内容是一条说明）。"""
+    """导出的示例 ZIP（纯演示，内容是一条说明）。
+
+    时间戳固定：否则每次构建都会往 ZIP 头里写当前时间，
+    产物字节不同，仓库里那份 frontend-demo/index.html 永远显示被改动。
+    """
     buf = io.BytesIO()
+    info = zipfile.ZipInfo("demo-readme.txt", date_time=(2026, 1, 1, 0, 0, 0))
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0o644 << 16
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(
-            "demo-readme.txt",
+            info,
             "Memory Hub 演示版导出示例。\n真实版本会导出全部笔记 Markdown。\n",
         )
     return base64.b64encode(buf.getvalue()).decode("ascii")
