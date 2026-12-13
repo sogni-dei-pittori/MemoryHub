@@ -1,5 +1,7 @@
 # Memory Hub · 记忆档案馆
 
+**中文** | [English](README.en.md)
+
 一个跑在自己机器上的个人知识库：**Markdown 文件是真相源，SQLite 只是可随时重建的索引**。
 网页给人用，`/v1/*` 接口给 AI 和其他 Agent 用。
 
