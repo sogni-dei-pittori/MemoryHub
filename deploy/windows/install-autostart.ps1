@@ -34,13 +34,21 @@ if (-not (Test-Path $python)) {
     $python = $fallback
 }
 
-# 不用 pythonw：它把 sys.stdout 置空，服务启动时的 print 直接抛异常退出。
-# 这里用 powershell -WindowStyle Hidden 包一层：窗口不可见，标准输出仍然可用。
-$inner = "& '$python' '$main'; exit `$LASTEXITCODE"
-
-$action = New-ScheduledTaskAction -Execute "powershell.exe" `
-    -Argument ('-NoProfile -WindowStyle Hidden -Command "' + $inner + '"') `
-    -WorkingDirectory $ProjectDir
+# 优先用 pythonw：完全没有控制台窗口，误关窗口也不会把服务带走。
+# main.py 检测到 stdout 为空时会自己把日志写进 data/logs/memory-hub.log。
+# 个别环境没有 pythonw（如 Microsoft Store 版），退回隐藏窗口的 powershell 包装。
+$pythonw = Join-Path (Split-Path -Parent $python) "pythonw.exe"
+if (Test-Path $pythonw) {
+    $action = New-ScheduledTaskAction -Execute $pythonw `
+        -Argument ('"' + $main + '"') -WorkingDirectory $ProjectDir
+    $runnerLabel = "$pythonw（无窗口）"
+} else {
+    $inner = "& '$python' '$main'; exit `$LASTEXITCODE"
+    $action = New-ScheduledTaskAction -Execute "powershell.exe" `
+        -Argument ('-NoProfile -WindowStyle Hidden -Command "' + $inner + '"') `
+        -WorkingDirectory $ProjectDir
+    $runnerLabel = "$python（隐藏窗口）"
+}
 
 # 当前用户登录时启动：服务以该身份运行，才能读写自己的 data 目录和网盘目录
 $user = "$env:USERDOMAIN\$env:USERNAME"
@@ -68,7 +76,7 @@ Start-Sleep -Seconds 3
 
 $info = Get-ScheduledTaskInfo -TaskName $TaskName
 Write-Host "已注册计划任务：$TaskName"
-Write-Host "  程序：$python"
+Write-Host "  程序：$runnerLabel"
 Write-Host "  目录：$ProjectDir"
 Write-Host "  状态：$((Get-ScheduledTask -TaskName $TaskName).State)"
 if ($info.LastTaskResult -ne 0 -and $info.LastTaskResult -ne 267009) {
@@ -76,4 +84,4 @@ if ($info.LastTaskResult -ne 0 -and $info.LastTaskResult -ne 267009) {
     Write-Host "        先手动执行一次：cd $ProjectDir; & '$python' main.py" -ForegroundColor Yellow
 }
 Write-Host ""
-Write-Host "端口和监听地址在 config.yaml 里改；日志用 Get-ScheduledTaskInfo 看，或直接前台跑 python main.py 观察。"
+Write-Host "端口和监听地址在 config.yaml 里改；日志在 data\logs\memory-hub.log。"

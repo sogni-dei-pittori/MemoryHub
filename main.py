@@ -193,6 +193,17 @@ app: FastAPI | None = None
 if __name__ == "__main__":
     import uvicorn
 
+    # 用 pythonw 启动时没有控制台，sys.stdout/stderr 是 None，任何 print 都会抛异常。
+    # 把输出接到 data/logs/memory-hub.log：既不依赖窗口，也给后台运行留下日志。
+    if sys.stdout is None or sys.stderr is None:
+        log_path = ROOT / "data" / "logs" / "memory-hub.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        if log_path.exists() and log_path.stat().st_size > 5 * 1024 * 1024:
+            log_path.replace(log_path.with_name("memory-hub.log.1"))
+        stream = open(log_path, "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stdout or stream
+        sys.stderr = sys.stderr or stream
+
     app = create_app()
     settings = settings_mod.load_settings()
     server = settings_mod.server_config()
