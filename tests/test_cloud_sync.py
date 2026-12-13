@@ -252,14 +252,18 @@ def test_engine_remote_delete_propagates(fake_dav, tmp_path):
     engine, notes = make_engine(tmp_path)
     p = notes / "00001-a.md"
     p.write_bytes(b"v1")
+    other = notes / "00002-b.md"
+    other.write_bytes(b"other")
     with engine_client(fake_dav, tmp_path) as c:
         engine.run(c, "notes")
+    # 只删一篇（不是本地全部）：属于正常删除，照常传播
     fake_dav.files.pop("notes/00001-a.md")
     with engine_client(fake_dav, tmp_path) as c:
         r = engine.run(c, "notes")
     assert r["deleted"] == 1
     assert r["uploaded"] == 0  # 单轮收敛：远端已删+本地未动，绝不能先传回去
     assert not p.exists()
+    assert other.exists()
 
 
 def test_engine_refuses_mass_remote_delete(fake_dav, tmp_path):
@@ -274,8 +278,78 @@ def test_engine_refuses_mass_remote_delete(fake_dav, tmp_path):
     with engine_client(fake_dav, tmp_path) as c:
         r = engine.run(c, "notes")
     assert r["deleted"] == 0
-    assert any("安全闸" not in e or True for e in r["errors"])  # 有告警但不清库
+    assert any("删除保护" in e for e in r["errors"])
     assert len(list(notes.glob("*.md"))) == 4
+
+
+def test_engine_single_note_remote_wipe_is_blocked(fake_dav, tmp_path):
+    """本地只剩 1 篇时「超过一半」判断会失效（1 > 1 为假），全丢必须无条件刹车。"""
+    engine, notes = make_engine(tmp_path)
+    p = notes / "00001-only.md"
+    p.write_bytes(b"only")
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+
+    fake_dav.files.clear()  # 网盘抖动：目录列表不完整
+
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["deleted"] == 0
+    assert p.exists(), "唯一一篇本地笔记不能被删"
+    assert any("删除保护" in e for e in r["errors"])
+    assert r["uploaded"] == 1, "拦截后应把本地这份补传回远端"
+    assert "notes/00001-only.md" in fake_dav.files
+
+
+def test_engine_remote_wipe_of_all_notes_is_blocked(fake_dav, tmp_path):
+    """删除数等于本地总数时同样刹车，不能只对单篇生效。"""
+    engine, notes = make_engine(tmp_path)
+    for i in range(2):
+        (notes / f"0000{i}-a.md").write_bytes(f"v{i}".encode())
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+
+    fake_dav.files.clear()
+
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["deleted"] == 0
+    assert len(list(notes.glob("*.md"))) == 2
+    assert any("删除保护" in e for e in r["errors"])
+
+
+def test_engine_half_remote_delete_still_propagates(fake_dav, tmp_path):
+    """恰好一半是正常删除，保护不能过度拦截。"""
+    engine, notes = make_engine(tmp_path)
+    for i in range(4):
+        (notes / f"0000{i}-a.md").write_bytes(f"v{i}".encode())
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+    for i in range(2):
+        fake_dav.files.pop(f"notes/0000{i}-a.md")
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+    assert r["deleted"] == 2
+    assert len(list(notes.glob("*.md"))) == 2
+
+
+def test_engine_protection_keeps_snapshot_consistent(fake_dav, tmp_path):
+    """拦截一轮后，远端恢复时不能再删，也不能重复上传。"""
+    engine, notes = make_engine(tmp_path)
+    p = notes / "00001-only.md"
+    p.write_bytes(b"only")
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+    fake_dav.files.clear()
+    with engine_client(fake_dav, tmp_path) as c:
+        first = engine.run(c, "notes")
+    assert first["deleted"] == 0 and first["uploaded"] == 1
+
+    with engine_client(fake_dav, tmp_path) as c:
+        second = engine.run(c, "notes")
+    assert second["deleted"] == 0
+    assert second["uploaded"] == 0
+    assert second["skipped"] == 1
 
 
 def test_engine_local_delete_propagates_to_remote(fake_dav, tmp_path):

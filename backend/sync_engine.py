@@ -10,7 +10,8 @@
 - 远端变了、本地没变 → 下载
 - 两边都变          → 冲突：修改时间新者胜，输的一份备份到 data/backups/sync-conflicts/
 - 远端被删、本地没动 → 删本地（另一台设备删了笔记，要能传播过来）
-                       但删除数超过本地文件一半时拒绝执行（防网盘故障清库）
+                       但删除数超过本地文件一半、或会把本地删空时拒绝执行
+                       （防网盘故障 / 目录列表不完整导致清库）
 
 同步完成后调用 store.scan() 让索引和文件对齐，调用方无需再触发。
 """
@@ -84,10 +85,17 @@ class SyncEngine:
 
         # ---- 删除保护：远端大规模消失时不做删除传播 ----
         deleted_candidates = [n for n in snap if n not in remote and n in local]
-        if deleted_candidates and len(deleted_candidates) > max(1, len(local) // 2):
+        # 本地只剩 1 篇时「超过一半」的比例判断会失效（1 > 1 为假），
+        # 所以「会把本地删空」必须无条件刹车。坚果云在密集请求下会返回
+        # 不完整目录列表，宁可少删一轮，也不能把本地笔记清掉。
+        if deleted_candidates and (
+            len(deleted_candidates) >= len(local)
+            or len(deleted_candidates) > max(1, len(local) // 2)
+        ):
             report["errors"].append(
                 f"远端一次性少了 {len(deleted_candidates)} 个文件"
-                f"（超过本地的一半），已跳过删除以防网盘故障，只上传不下删"
+                f"（本地共 {len(local)} 个，已触发删除保护），"
+                "已跳过删除以防网盘故障，只上传不下删"
             )
             deleted_candidates = []
             snap = {k: v for k, v in snap.items() if k in remote or k not in local}

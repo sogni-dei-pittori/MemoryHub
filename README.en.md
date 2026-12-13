@@ -345,7 +345,7 @@ Twenty failed verifications within 60 seconds trigger throttling (429); a valid 
 | --- | --- | --- |
 | GET | `/v1/health` | health check |
 | POST | `/v1/search` | hybrid search (`q` / `top_k` / `category` / `tag`) |
-| POST | `/v1/ingest` | raw text → classified note |
+| POST | `/v1/ingest` | raw text → classified note; pass `agent` to tag it and dedupe |
 | GET | `/v1/notes` | paginated list, category/tag filters |
 | POST | `/v1/notes` | create |
 | GET | `/v1/notes/{id}` | detail |

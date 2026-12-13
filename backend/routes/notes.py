@@ -108,7 +108,11 @@ async def delete_note(
     request: Request,
     _: str = Depends(verify_api_key),
 ):
-    ok = await run_in_threadpool(request.app.state.store.delete, note_id)
+    try:
+        ok = await run_in_threadpool(request.app.state.store.delete, note_id)
+    except OSError as e:
+        # 文件删不掉时索引必须保留，否则下次 scan 会让笔记复活
+        raise HTTPException(status_code=500, detail=f"删除失败：{e}")
     if not ok:
         raise HTTPException(status_code=404, detail="笔记不存在")
     return {"deleted": note_id}

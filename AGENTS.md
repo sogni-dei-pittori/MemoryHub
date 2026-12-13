@@ -89,6 +89,17 @@ curl.exe -s -H "Authorization: Bearer <key>" http://127.0.0.1:8765/v1/health
 
 自动起标题、写摘要、判分类、打标签；LLM 失败时降级本地规则且不丢文本。响应含 `id`、`classifier_used`、`llm_error`。批量导入优先用它，单条结构化写入用 `POST /v1/notes`。
 
+**多 agent 写入（推荐）**：带上 `agent` 字段，服务端会打 `agent:<名字>` 标签并做近重复检测。
+
+```json
+{"text": "原始文本", "agent": "claude-code", "on_duplicate": "update", "merge": "append"}
+```
+
+- 相似度算法在 `backend/similarity.py`：正文 3-gram Jaccard 与标题 2-gram Dice 加权，同标题或包含关系直接判近重复
+- 可选参数：`threshold`（默认 0.85）、`on_duplicate` = `update` / `skip` / `create`、`merge` = `append` / `replace`、`dry_run`
+- 响应新增 `action`（`created` / `updated` / `skipped` / `preview`）、`matched_note_id`、`candidates`、`similarity`
+- 按 agent 找笔记：`GET /v1/notes?tag=agent:<名字>`
+
 ### 设置 —— `/v1/settings`
 
 | 方法 | 路径 | 说明 |

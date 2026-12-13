@@ -7,13 +7,45 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import threading
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
-from . import notes_fs
+from . import notes_fs, similarity
 from .db import Database, utc_now
 from .tags import parse_tags
+
+TAG_LIMIT = 20
+
+
+def agent_tag_for(agent: str | None) -> str | None:
+    """`Claude Code` -> `agent:claude-code`."""
+    if not agent:
+        return None
+    slug = re.sub(r"[^\w.-]+", "-", agent.strip().lower(), flags=re.UNICODE).strip("-.")
+    return f"agent:{slug[:40]}" if slug else None
+
+
+def merge_tags(existing, extra, agent_tag: str | None = None) -> list[str]:
+    """Union of tags; the writer's agent tag is always kept."""
+    out: list[str] = []
+
+    def push(tag) -> None:
+        tag = str(tag).strip()[:50]
+        if tag and tag not in out and len(out) < TAG_LIMIT:
+            out.append(tag)
+
+    for tag in existing or []:
+        push(tag)
+    for tag in extra or []:
+        push(tag)
+    if agent_tag and agent_tag not in out:
+        if len(out) >= TAG_LIMIT:
+            out = out[:TAG_LIMIT - 1]
+        out.append(agent_tag)
+    return out
 
 
 def _meta_of(note: dict) -> dict:
@@ -110,6 +142,109 @@ class NoteStore:
             self.db.set_note_path(note_id, name, chash)
             return row
 
+    # ------------------------------------------------------------ agent write
+
+    def find_similar(self, title: str, content: str, limit: int = 5) -> list[dict]:
+        """Most similar notes first, so a caller can inspect before writing."""
+        scored = []
+        for row in self.db.all_full():
+            score = similarity.similarity(
+                title, content, row.get("title") or "", row.get("content") or ""
+            )
+            if score <= 0:
+                continue
+            scored.append({
+                "id": int(row["id"]),
+                "title": row.get("title") or "",
+                "similarity": score,
+                "tags": parse_tags(row.get("tags")),
+            })
+        scored.sort(key=lambda item: (-item["similarity"], item["id"]))
+        return scored[:max(1, int(limit))]
+
+    def ingest(self, *, content: str, title: str | None = None,
+               summary: str = "", category: str | None = None,
+               tags: list[str] | None = None, fallback_title: str = "",
+               fallback_category: str = "inbox", source: str = "ai_ingest",
+               agent: str | None = None, dedupe: bool = False,
+               threshold: float = 0.85, on_duplicate: str = "update",
+               merge: str = "append", dry_run: bool = False) -> dict:
+        """Write a note from an agent, merging into a near-duplicate if found.
+
+        Lookup and write share one lock: two agents posting the same idea at the
+        same moment must not create two notes.
+        """
+        agent_tag = agent_tag_for(agent)
+        with self._lock:
+            candidates = self.find_similar(title or fallback_title, content) if dedupe else []
+            best = candidates[0] if candidates else None
+            matched = bool(best and best["similarity"] >= float(threshold))
+
+            result = {
+                "candidates": candidates,
+                "threshold": float(threshold),
+                # 命中与否都报最高分，方便调用方观察阈值是否合适
+                "similarity": best["similarity"] if best else 0.0,
+                "matched_note_id": best["id"] if matched else None,
+            }
+
+            if matched and dry_run:
+                return {**result, "action": "preview",
+                        "note": self.db.get_note(best["id"])}
+            if matched and on_duplicate == "skip":
+                return {**result, "action": "skipped",
+                        "note": self.db.get_note(best["id"])}
+            if matched and on_duplicate == "update":
+                note = self._merge_into(
+                    best["id"], content=content, title=title, summary=summary,
+                    tags=tags, agent_tag=agent_tag, merge=merge,
+                )
+                if note:
+                    return {**result, "action": "updated", "note": note}
+                # 命中的笔记刚好被删了，退回新建
+                matched = False
+                result["matched_note_id"] = None
+
+            note = self.create(
+                title=title or fallback_title,
+                content=content,
+                summary=summary,
+                category=category or fallback_category,
+                tags=merge_tags([], tags, agent_tag),
+                source=agent_tag or source,
+            )
+            return {**result, "action": "created", "note": note}
+
+    def _merge_into(self, note_id: int, *, content: str,
+                    title: str | None = None, summary: str = "",
+                    tags: list[str] | None = None, agent_tag: str | None = None,
+                    merge: str = "append") -> dict | None:
+        current = self.db.get_note(note_id)
+        if not current:
+            return None
+
+        fields: dict = {
+            "tags": merge_tags(parse_tags(current.get("tags")), tags, agent_tag),
+        }
+        if title:
+            fields["title"] = title
+
+        if merge == "replace":
+            fields["content"] = content
+            fields["summary"] = summary or current.get("summary") or ""
+        else:
+            old = current.get("content") or ""
+            # 已包含同样的正文就别再贴一遍，只补标签 / 时间戳
+            if similarity.normalize(content) not in similarity.normalize(old):
+                stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+                who = agent_tag or "manual"
+                fields["content"] = (
+                    f"{old.rstrip()}\n\n---\n\n## 更新 {stamp}（{who}）\n\n{content.strip()}"
+                )
+            fields["summary"] = current.get("summary") or summary or ""
+
+        return self.update(note_id, **fields)
+
     def delete(self, note_id: int) -> bool:
         with self._lock:
             row = self.db.get_note(note_id)
@@ -119,7 +254,9 @@ class NoteStore:
             try:
                 self._abs(name).unlink(missing_ok=True)
             except OSError as e:
-                print(f"[warn] 删除文件失败 {name}: {e}")
+                # 文件还在就绝不能删索引：下次 scan 会把它重新导入，笔记「复活」。
+                # 直接让删除失败，由调用方提示用户处理占用/权限后再删。
+                raise OSError(f"删除文件失败 {name}: {e}") from e
             return self.db.delete_index_only(note_id)
 
     def get(self, note_id: int) -> dict | None:

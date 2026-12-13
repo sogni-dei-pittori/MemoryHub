@@ -33,7 +33,7 @@ description: 读写用户的 Memory Hub 个人知识库（本机 HTTP 服务 htt
 | POST | `/v1/notes` | 新建 `{title, category, tags[], content}` |
 | PUT | `/v1/notes/{id}` | 全量更新，字段同上 |
 | DELETE | `/v1/notes/{id}` | 删除，先征得用户同意 |
-| POST | `/v1/ingest` | 丢一段原始文本，服务端自动起标题、分类、标签 |
+| POST | `/v1/ingest` | 原始文本入库，自动起标题/分类/标签；带 `agent` 时打标签并查重 |
 | GET | `/v1/settings` | 配置与索引状态，密钥只回「有没有」 |
 
 字段约束：`title` ≤ 500 字，`content` ≤ 100000 字，`tags` ≤ 20 个，`top_k` 1–50，`limit` 1–500。
@@ -115,6 +115,20 @@ curl -s -X POST http://127.0.0.1:8765/v1/search \
 6. 不放密钥、令牌、密码，只记「存放位置」。
 
 也可以把一段原始文本丢给 `/v1/ingest`，让服务端自己起标题和分类：配了对话模型走模型，没配走本地规则，原文不会丢。
+
+### 多 agent 写入（推荐）
+
+经 `/v1/ingest` 写库时带上自己的名字，服务端会替你打标签并查重：
+
+```json
+{"text": "要记的原始文本", "agent": "claude-code"}
+```
+
+服务端做三件事：1) 打标签 `agent:claude-code`（`source` 也记这个名字）；2) 和已有笔记算相似度并在响应里返回 `similarity`；3) 相似度 ≥ 0.85 时直接在原笔记上追加更新，不新建卡片。
+
+可选参数：`threshold`（0–1，默认 0.85）、`on_duplicate` = `update`（默认）/ `skip` / `create`、`merge` = `append`（默认，追加带时间戳的更新段落）/ `replace`、`dry_run`（只看分数不落盘）。
+
+响应里的 `action` 是 `created` / `updated` / `skipped` / `preview`，`matched_note_id` 是被更新的那张卡，`candidates` 是相似度最高的前 5 张。想按 agent 找笔记：`GET /v1/notes?tag=agent:claude-code`。
 
 ## 现有笔记（2026-12-13 快照）
 

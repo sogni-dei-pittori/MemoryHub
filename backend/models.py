@@ -1,7 +1,7 @@
 """Pydantic models for API requests/responses."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -89,6 +89,14 @@ class IngestRequest(BaseModel):
     category: Optional[str] = Field(default=None, max_length=100)
     tags: Optional[list[str]] = Field(default=None, max_length=20)
 
+    # 多 agent 协作：agent 用于打标签标注来源；dedupe 默认在带 agent 时开启
+    agent: Optional[str] = Field(default=None, max_length=80)
+    dedupe: Optional[bool] = None
+    threshold: float = Field(default=0.85, ge=0.0, le=1.0)
+    on_duplicate: Literal["update", "skip", "create"] = "update"
+    merge: Literal["append", "replace"] = "append"
+    dry_run: bool = False
+
     @field_validator("text")
     @classmethod
     def strip_control(cls, v: str) -> str:
@@ -96,3 +104,16 @@ class IngestRequest(BaseModel):
         if not cleaned.strip():
             raise ValueError("内容不能为空")
         return cleaned
+
+    @field_validator("agent")
+    @classmethod
+    def clean_agent(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = _clean(v).strip()
+        return cleaned or None
+
+    @property
+    def dedupe_enabled(self) -> bool:
+        """未显式指定时：带 agent 就查重，保持旧调用（不带 agent）行为不变。"""
+        return self.agent is not None if self.dedupe is None else self.dedupe

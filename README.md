@@ -345,7 +345,7 @@ Authorization: Bearer <data/API_KEY.txt 里的密钥>
 | --- | --- | --- |
 | GET | `/v1/health` | 健康检查 |
 | POST | `/v1/search` | 混合检索（`q` / `top_k` / `category` / `tag`） |
-| POST | `/v1/ingest` | 原始文本 → 自动分类入库 |
+| POST | `/v1/ingest` | 原始文本 → 自动分类入库；带 `agent` 时打 `agent:<名字>` 标签并查重，相似度高则更新原笔记 |
 | GET | `/v1/notes` | 分页列表，支持分类/标签过滤 |
 | POST | `/v1/notes` | 新建 |
 | GET | `/v1/notes/{id}` | 详情 |

@@ -1,4 +1,9 @@
-"""AI ingest: raw text -> classified note."""
+"""AI ingest: raw text -> classified note, with agent tagging and dedupe.
+
+Agents should pass `agent` so the note is tagged `agent:<name>`; in that case
+the store looks for a near-duplicate first and updates it instead of creating a
+second note.
+"""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
@@ -40,32 +45,55 @@ async def ingest(
 
     # 必须走 store：文件和索引要在同一条路径上写入，
     # 否则这条笔记在磁盘上不存在，同步到网盘时会丢。
-    note = await run_in_threadpool(
-        app.state.store.create,
-        title=body.title or meta["title"],
+    # 查重与写入在同一把锁内完成，避免多个 agent 同时写入建出两张卡。
+    result = await run_in_threadpool(
+        app.state.store.ingest,
         content=body.text,
+        title=body.title,
         summary=meta["summary"],
-        category=body.category or meta["category"],
+        category=body.category,
         tags=body.tags if body.tags is not None else meta["tags"],
+        fallback_title=meta["title"],
+        fallback_category=meta["category"],
         source="ai_ingest",
+        agent=body.agent,
+        dedupe=body.dedupe_enabled,
+        threshold=body.threshold,
+        on_duplicate=body.on_duplicate,
+        merge=body.merge,
+        dry_run=body.dry_run,
     )
 
-    if app.state.embedder.enabled:
+    action = result["action"]
+    note = result["note"] or {}
+
+    if action in ("created", "updated") and app.state.embedder.enabled and note:
         try:
             vec = await run_in_threadpool(
-                app.state.embedder.embed_one, f"{note['title']}\n{body.text}"[:2000]
+                app.state.embedder.embed_one,
+                f"{note.get('title', '')}\n{note.get('content', '')}"[:2000],
             )
             db.upsert_embedding(note["id"], vec)
         except Exception as e:  # noqa: BLE001
             print(f"[warn] 入库向量化失败: {type(e).__name__}: {e}")
 
     return {
-        "id": note["id"],
-        "title": note["title"],
-        "summary": note["summary"],
-        "category": note["category"],
-        "tags": meta["tags"],
-        "created_at": note["created_at"],
+        "id": note.get("id"),
+        "title": note.get("title", ""),
+        "summary": note.get("summary", ""),
+        "category": note.get("category", ""),
+        "tags": parse_tags(note.get("tags")),
+        "created_at": note.get("created_at", ""),
+        "updated_at": note.get("updated_at", ""),
         "classifier_used": getattr(classifier, "name", type(classifier).__name__),
         "llm_error": llm_error,
+        # 多 agent 写入
+        "action": action,                 # created | updated | skipped | preview
+        "agent": body.agent,
+        "dedupe": body.dedupe_enabled,
+        "similarity": result["similarity"],
+        "matched_note_id": result["matched_note_id"],
+        "threshold": result["threshold"],
+        "candidates": result["candidates"],
+        "dry_run": body.dry_run,
     }

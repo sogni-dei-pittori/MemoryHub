@@ -546,6 +546,22 @@ def test_delete_removes_markdown_file(client, tmp_path):
     assert list((tmp_path / "notes").glob("*.md")) == []
 
 
+def test_delete_fails_loudly_when_file_cannot_be_removed(client, tmp_path):
+    """文件删不掉时不能删索引，否则下次 scan 会把笔记重新导入（复活）。"""
+    nid = seed(client, title="删除受阻")
+    path = next((tmp_path / "notes").glob("*.md"))
+    path.unlink()
+    path.mkdir()  # 同名目录：unlink 必然失败
+
+    r = client.delete(f"/v1/notes/{nid}")
+    assert r.status_code == 500, r.text
+    assert client.get(f"/v1/notes/{nid}").status_code == 200, "索引必须保留"
+
+    path.rmdir()
+    assert client.delete(f"/v1/notes/{nid}").status_code == 200
+    assert client.get(f"/v1/notes/{nid}").status_code == 404
+
+
 def test_index_can_be_rebuilt_from_files(client, tmp_path):
     seed(client, title="重建一", content="aaa")
     seed(client, title="重建二", content="bbb")
