@@ -163,8 +163,40 @@ def test_sync(payload: SyncTestPayload, request: Request, _: str = Depends(verif
         return {"ok": False, "message": f"{type(e).__name__}: {e}"}
 
 
-# ---------------- 定时自动同步（由 main.py 启动守护线程） ----------------
+@router.post("/preview")
+def preview_sync(request: Request, _: str = Depends(verify_api_key)):
+    """只读预览：报告下一次同步会上传/下载/删除/冲突多少，不碰任何文件。"""
+    cfg = dict(request.app.state.settings["sync"])
+    if not (cfg.get("url") or "").strip():
+        return {"ok": False, "message": "请先填写并保存 WebDAV 地址"}
+    try:
+        with _client_of(cfg, timeout=30.0) as client:
+            report = _engine(request.app).run(
+                client, cfg.get("remote_dir") or "", dry_run=True)
+    except WebDAVError as e:
+        return {"ok": False, "message": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": f"{type(e).__name__}: {e}"}
 
+    planned = report.get("planned") or []
+    return {
+        "ok": not report.get("errors"),
+        "dry_run": True,
+        "summary": {
+            "upload": report.get("uploaded", 0),
+            "download": report.get("downloaded", 0),
+            "delete_local": report.get("deleted", 0),
+            "delete_remote": report.get("remote_deleted", 0),
+            "conflict": report.get("conflicts", 0),
+            "skipped": report.get("skipped", 0),
+        },
+        "planned": planned,
+        "warnings": report.get("warnings") or [],
+        "errors": report.get("errors") or [],
+    }
+
+
+# ---------------- 定时自动同步（由 main.py 启动守护线程） ----------------
 def scheduler_loop(app) -> None:
     last_run = 0.0
     while True:

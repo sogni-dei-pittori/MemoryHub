@@ -909,6 +909,8 @@
         <span class="pill" id="syncPill"><span class="dot"></span>未测试</span>
         <div class="row2" style="margin-top:6px;">
           <button class="btn btn-sm" onclick="runCloudSync()" data-tip="立即执行一次双向同步">立即同步</button>
+          <button class="btn btn-ghost btn-sm" onclick="previewSync()"
+                  data-tip="只读预览：这次会上传/下载/删除什么，不动任何文件">预览</button>
         </div>
         <div class="key-state" id="cloudSyncState"></div>
       </div>
@@ -1784,8 +1786,46 @@ async function testSync() {
   }
 }
 
-async function runCloudSync() {
+async function previewSync() {
   const state = $('cloudSyncState');
+  if (state) { state.textContent = '预览中…'; state.className = 'key-state'; }
+  try {
+    const r = await api('/v1/sync/preview', { method: 'POST' });
+    if (!r.ok) {
+      const msg = r.message || (r.errors || []).join('；') || '预览失败';
+      toast(msg, 'warning');
+      if (state) state.textContent = msg;
+      return null;
+    }
+    const s = r.summary;
+    const msg = `将上传 ${s.upload} · 下载 ${s.download} · 删本地 ${s.delete_local}` +
+                ` · 删远端 ${s.delete_remote} · 冲突 ${s.conflict}`;
+    if (state) { state.textContent = msg; state.className = 'key-state'; }
+    toast('预览：' + msg, 'success');
+    (r.warnings || []).forEach(w => toast(w, 'warning'));
+    return r;
+  } catch (e) {
+    if (state) { state.textContent = '预览失败'; state.className = 'key-state'; }
+    return null;
+  }
+}
+
+async function runCloudSync(skipPreview) {
+  const state = $('cloudSyncState');
+
+  // 删除是不可逆的：先看一眼计划，有删除动作就让人确认
+  if (!skipPreview) {
+    const p = await previewSync();
+    const del = p ? (p.summary.delete_local + p.summary.delete_remote) : 0;
+    if (del > 0) {
+      confirmDialog(
+        `本次同步会删除本地 ${p.summary.delete_local} 篇、远端 ${p.summary.delete_remote} 篇笔记。` +
+        '删除前会把内容备份到 data/backups/sync-deletions/，但仍请确认这是你要的结果。',
+        () => runCloudSync(true), '⇅');
+      return;
+    }
+  }
+
   if (state) { state.textContent = '同步中…'; state.className = 'key-state'; }
   try {
     const r = await api('/v1/sync/run', { method: 'POST' });
@@ -1807,6 +1847,7 @@ async function runCloudSync() {
                     ` · 冲突 ${rep.conflicts} · 跳过 ${rep.skipped}`;
         if (state) { state.textContent = msg; state.className = 'key-state saved'; }
         (rep.errors || []).forEach(e2 => toast(e2, 'error'));
+        (rep.warnings || []).forEach(w => toast(w, 'warning'));
         (rep.conflict_files || []).forEach(c => toast('冲突：' + c, 'warning'));
         toast('云同步完成：' + msg, rep.ok ? 'success' : 'warning');
         loadNotes();

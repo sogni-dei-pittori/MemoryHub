@@ -115,6 +115,7 @@ curl.exe -s -H "Authorization: Bearer <key>" http://127.0.0.1:8765/v1/health
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | POST | `/v1/sync/run` | 异步触发 WebDAV 双向同步，返回 `status_url` |
+| POST | `/v1/sync/preview` | 只读预览：`dry_run` 出计划，返回 `summary`（upload/download/delete_local/delete_remote/conflict）与 `planned[]`，不改文件与快照 |
 | GET | `/v1/sync/status` | `{running, last_run_at, last_report, message}` |
 | GET | `/v1/sync/browse?path=` | 列出远端子目录 |
 | POST | `/v1/sync/test` | `{url?, username?, password?, remote_dir?}` 测试连通性，不保存 |
@@ -140,7 +141,8 @@ curl.exe -s -H "Authorization: Bearer <key>" http://127.0.0.1:8765/v1/health
 - `id` 与文件名数字前缀是索引主键，**不要手改**；其余字段可外部编辑，然后调 `POST /v1/admin/sync` 或重启对账
 - `data/memory.db` 可随时删除，重启或 `POST /v1/admin/rebuild-index` 从 Markdown 重建
 - 写入必须走 `NoteStore`（即 API），不要直接写 SQLite；文件与索引必须同路径写入，否则同步会丢笔记
-- 删除是物理删除 .md，没有回收站；冲突备份在 `data/backups/sync-conflicts/`
+- 删除是物理删除 .md，没有回收站；冲突备份在 `data/backups/sync-conflicts/`，同步删除前的备份在 `data/backups/sync-deletions/`
+- 同一份 `data/` 只允许一个进程：`main.py` 启动时用 `data/.instance.lock` 做跨进程互斥，第二个实例直接退出（退出码 1）
 
 ## 配置
 
@@ -207,7 +209,8 @@ curl.exe -s -X POST http://127.0.0.1:8765/v1/search -H "Authorization: Bearer $k
 | `backend/store.py` | 文件优先的笔记仓库（增删改 + 对账） |
 | `backend/notes_fs.py` | Markdown front matter 解析 / 渲染 / 原子写入 |
 | `backend/db.py` | SQLite + FTS5 + sqlite-vec 索引层 |
-| `backend/sync_engine.py` | WebDAV 双向对账（墓碑 / 冲突 / 删除保护） |
+| `backend/sync_engine.py` | WebDAV 双向对账（墓碑 / 冲突 / 删除保护 / 删除前备份 / dry-run 预览） |
+| `backend/instance_lock.py` | 单实例文件锁（win32 msvcrt / POSIX flock） |
 | `backend/settings.py` | 配置读写、密钥文件、默认值 |
 | `backend/auth.py` | Bearer 校验 + 失败限流 |
 | `backend/errors.py` | 日志、安全响应头、异常处理 |

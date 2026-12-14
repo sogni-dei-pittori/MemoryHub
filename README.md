@@ -153,6 +153,7 @@ summary: 少油少盐，多喝水。
 2. 设置页「⇅ 数据与同步」填：地址 `https://dav.jianguoyun.com/dav/`、账号、应用密码、远端目录
 3. 不确定目录名就点 **「浏览云端」** 直接从远端列表里选
 4. 「测试连接」→「保存配置」；需要自动同步就选间隔（5 分钟 ~ 每天）
+5. 不确定会动什么就先点 **「预览」**：只读列出本轮将上传 / 下载 / 删除 / 冲突的数量，不碰任何文件
 
 同步语义：
 
@@ -163,7 +164,11 @@ summary: 少油少盐，多喝水。
 | 本地删除 | 删除远端（墓碑机制，不会复活） |
 | 远端删除 | 删除本地（未改过的文件才删） |
 | 两端都改 | 修改时间新者胜，旧的备份到 `data/backups/sync-conflicts/` |
+| 任意一侧要删文件 | 删前先把内容备份到 `data/backups/sync-deletions/`，备份失败就不删 |
+| 完整同步前有删除动作 | 先弹确认框，确认后才执行 |
 | 远端一次性少一半以上 | 拒绝删除传播，防网盘故障清库 |
+| 远端目录读取失败 | 整轮放弃、不动本地（不会把「读不到」当成「全被删了」） |
+| `sync_state.json` 损坏 | 改名留档并提示，按首次同步重建基线 |
 
 也可以不用内置同步，把 `data/notes/` 放进坚果云 / OneDrive / Syncthing 目录，改 `config.yaml` 的 `storage.notes_dir` 指过去——两种方式二选一。
 
@@ -357,6 +362,7 @@ Authorization: Bearer <data/API_KEY.txt 里的密钥>
 | POST | `/v1/settings/reindex` | 后台重建向量索引 |
 | GET | `/v1/settings/reindex/status` | 重建进度 |
 | POST | `/v1/sync/run` | 触发一次云同步 |
+| POST | `/v1/sync/preview` | 只读预览：返回将上传 / 下载 / 删除 / 冲突的数量与清单 |
 | GET | `/v1/sync/status` | 同步状态与上次报告 |
 | POST | `/v1/sync/test` | 测试 WebDAV 连通性（请求体可临时覆盖 url / 账号 / 目录，留空用已保存的） |
 | GET | `/v1/sync/browse` | 列出远端目录 |
@@ -476,7 +482,7 @@ FTS 用 trigram 分词，3 字以上走索引；2 字词退化为整库 LIKE（�
 
 ## 已知限制
 
-- 单进程（uvicorn 单 worker），不支持多实例共享同一个 SQLite
+- 单进程（uvicorn 单 worker），不支持多实例共享同一个 SQLite；同一份 `data/` 只允许一个进程，启动时会用 `data/.instance.lock` 拦截第二个实例
 - 向量检索依赖外部 embedding 服务；未配置时只做关键词
 - WebDAV 同步是「整文件对账」，不适合超大笔记频繁并发编辑
 - `trigram` 分词对 2 字中文词无法建索引，只能退化为模糊匹配

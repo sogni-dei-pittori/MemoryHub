@@ -28,6 +28,7 @@ from backend.errors import (
     register_exception_handlers,
     setup_logging,
 )
+from backend.instance_lock import InstanceLock
 from backend.store import NoteStore
 from backend.routes import admin as admin_route
 from backend.routes import cloud as cloud_route
@@ -153,6 +154,9 @@ def create_app(settings: dict | None = None, db_path: str | Path | None = None) 
     @app.get("/v1/health")
     def health(_: str = Depends(verify_api_key)):
         s = app.state.settings
+        notes = app.state.db.count_notes()
+        indexed = app.state.db.count_embeddings()
+        sync_cfg = s.get("sync") or {}
         return {
             "status": "ok",
             "version": app.version,
@@ -166,9 +170,16 @@ def create_app(settings: dict | None = None, db_path: str | Path | None = None) 
                 "model": getattr(app.state.embedder, "model", ""),
                 "dim": app.state.db.vec_dim,
             },
-            "notes": app.state.db.count_notes(),
-            "indexed": app.state.db.count_embeddings(),
+            "notes": notes,
+            "indexed": indexed,
+            # 向量索引落后于笔记时给出缺口，便于判断要不要重建索引
+            "vector_gap": max(0, notes - indexed) if app.state.embedder.enabled else 0,
             "fts_ready": app.state.db.has_fts,
+            "sync": {
+                "enabled": bool(sync_cfg.get("enabled")),
+                "interval": int(sync_cfg.get("interval") or 0),
+                "url_set": bool((sync_cfg.get("url") or "").strip()),
+            },
         }
 
     frontend_dir = ROOT / "frontend"
@@ -204,6 +215,13 @@ if __name__ == "__main__":
         sys.stdout = sys.stdout or stream
         sys.stderr = sys.stderr or stream
 
+    # 单实例：两个进程写同一份 data 会抢文件、重复分配 id、互相覆盖 sync_state
+    lock = InstanceLock(settings_mod.settings_file().parent / ".instance.lock")
+    if not lock.acquire():
+        print(f"[error] 已有 Memory Hub 实例在运行（锁：{lock.path}）")
+        print("        先停掉旧进程：Stop-ScheduledTask -TaskName MemoryHub，或结束占用 8765 端口的进程")
+        raise SystemExit(1)
+
     app = create_app()
     settings = settings_mod.load_settings()
     server = settings_mod.server_config()
@@ -225,4 +243,7 @@ if __name__ == "__main__":
     print(f"  其他 Agent:  Authorization: Bearer {key}")
     print("=" * 66)
 
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    try:
+        uvicorn.run(app, host=host, port=port, log_level="info")
+    finally:
+        lock.release()

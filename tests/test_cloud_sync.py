@@ -577,3 +577,124 @@ def test_search_circuit_breaker_skips_vector_after_failures(client, app):
     # 两次失败触发熔断，第三次搜索不再调用 embed_one
     assert BadEmbedder.calls == 2
 
+
+
+# ------------------------------------------------------- 可靠性：预览 / 备份 / 状态
+
+def test_engine_dry_run_changes_nothing(fake_dav, tmp_path):
+    engine, notes = make_engine(tmp_path)
+    (notes / "00001-local.md").write_bytes(b"local-only")
+    fake_dav.dirs.add("notes")
+    fake_dav.put("notes/00002-remote.md", b"remote-only")
+
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes", dry_run=True)
+
+    assert r["dry_run"] is True
+    assert r["uploaded"] == 1 and r["downloaded"] == 1
+    assert {p["action"] for p in r["planned"]} == {"upload", "download"}
+    # 远端没有被写入，本地没有多出文件，快照没有落盘
+    assert "notes/00001-local.md" not in fake_dav.files
+    assert not (notes / "00002-remote.md").exists()
+    assert not engine.state_file.exists()
+    assert (notes / "00001-local.md").read_bytes() == b"local-only"
+
+
+def test_engine_backs_up_before_remote_delete(fake_dav, tmp_path):
+    engine, notes = make_engine(tmp_path)
+    path = notes / "00001-a.md"
+    path.write_bytes(b"keep-me")
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")
+    assert "notes/00001-a.md" in fake_dav.files
+
+    path.unlink()  # 本地删除 → 应传播到远端，但删前要留档
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+
+    assert r["remote_deleted"] == 1
+    assert "notes/00001-a.md" not in fake_dav.files
+    backups = list((tmp_path / "backups" / "sync-deletions").glob("*00001-a.md"))
+    assert backups and backups[0].read_bytes() == b"keep-me"
+
+
+def test_engine_backs_up_before_local_delete(fake_dav, tmp_path):
+    engine, notes = make_engine(tmp_path)
+    fake_dav.dirs.add("notes")
+    fake_dav.put("notes/00001-r.md", b"remote-content")
+    fake_dav.put("notes/00002-keep.md", b"keep")
+    with engine_client(fake_dav, tmp_path) as c:
+        engine.run(c, "notes")          # 建立快照
+    assert (notes / "00001-r.md").exists()
+
+    # 另一台设备删了一篇；还剩一篇，不会触发「删空」保护
+    fake_dav.files.pop("notes/00001-r.md")
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+
+    assert r["deleted"] == 1
+    assert not (notes / "00001-r.md").exists()
+    assert (notes / "00002-keep.md").exists()
+    backups = list((tmp_path / "backups" / "sync-deletions").glob("*00001-r.md"))
+    assert backups and backups[0].read_bytes() == b"remote-content"
+
+
+def test_engine_corrupt_state_is_reported_not_silent(fake_dav, tmp_path):
+    engine, notes = make_engine(tmp_path)
+    (notes / "00001-a.md").write_bytes(b"local")
+    engine.state_file.write_text("{not json", encoding="utf-8")
+
+    with engine_client(fake_dav, tmp_path) as c:
+        r = engine.run(c, "notes")
+
+    assert r["warnings"] and "快照损坏" in r["warnings"][0]
+    assert list(tmp_path.glob("sync_state.corrupt-*.json")), "损坏的快照应改名留档，不能直接覆盖"
+    assert r["uploaded"] == 1          # 重建基线后照常上传
+    assert r["ok"] is True
+
+
+def test_sync_preview_endpoint_does_not_upload(client, fake_dav, monkeypatch):
+    from backend.routes import cloud as cloud_route
+    from backend.webdav import WebDAVClient
+
+    client.put("/v1/settings", json={"sync": {
+        "enabled": True, "url": "http://dav.test/dav/", "username": "u",
+        "password": "p", "remote_dir": "notes", "interval": 15,
+    }})
+    client.post("/v1/notes", json={"title": "预览用", "content": "只预览不落盘"})
+
+    monkeypatch.setattr(
+        cloud_route, "_client_of",
+        lambda cfg, timeout=60.0: WebDAVClient(
+            "http://dav.test/dav/", "u", "p", client=make_client(fake_dav)))
+
+    r = client.post("/v1/sync/preview")
+    body = r.json()
+    assert body["ok"] is True and body["dry_run"] is True
+    assert body["summary"]["upload"] == 1
+    assert body["planned"][0]["action"] == "upload"
+    assert fake_dav.files == {}        # 预览不写远端
+
+
+def test_instance_lock_blocks_second_process(tmp_path):
+    import pathlib
+    import subprocess
+    import sys
+
+    from backend.instance_lock import InstanceLock
+
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    lock_path = tmp_path / ".instance.lock"
+    code = ("import sys; from backend.instance_lock import InstanceLock; "
+            f"sys.exit(0 if InstanceLock(r'{lock_path}').acquire() else 3)")
+
+    holder = InstanceLock(lock_path)
+    assert holder.acquire() is True
+    second = subprocess.run([sys.executable, "-c", code], cwd=repo_root,
+                            capture_output=True, text=True)
+    assert second.returncode == 3, second.stderr
+
+    holder.release()
+    third = subprocess.run([sys.executable, "-c", code], cwd=repo_root,
+                           capture_output=True, text=True)
+    assert third.returncode == 0, third.stderr
