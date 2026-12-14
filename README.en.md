@@ -153,6 +153,7 @@ Skip the sync client and talk to Jianguoyun directly:
 2. Settings page → "⇅ Data & sync": endpoint `https://dav.jianguoyun.com/dav/`, account, app password, remote folder
 3. Unsure about the folder name? Click **"Browse remote"** and pick from the listing
 4. "Test connection" → "Save"; choose an interval (5 minutes to daily) if you want automatic sync
+5. Unsure what a sync would touch? Click **"Preview"** first: a read-only listing of how many files would be uploaded / downloaded / deleted / conflicted, without touching anything
 
 Sync semantics:
 
@@ -163,7 +164,11 @@ Sync semantics:
 | Local deleted | deleted remotely (tombstone, never resurrected) |
 | Remote deleted | deleted locally (only files that were not modified) |
 | Changed on both sides | the newer mtime wins, the other copy goes to `data/backups/sync-conflicts/` |
+| Either side is about to delete a file | the content is backed up to `data/backups/sync-deletions/` first; if the backup fails, nothing is deleted |
+| A full sync contains deletions | a confirmation dialog appears first; nothing is deleted until you confirm |
 | Remote lost more than half of its files at once | deletion propagation refused, guards against a broken remote wiping the archive |
+| Remote listing fails | the whole round is abandoned and the local side is left alone (an unreadable remote is never treated as "everything was deleted") |
+| `sync_state.json` is corrupted | renamed and kept for inspection; the baseline is rebuilt as a first sync |
 
 You can also skip the built-in sync: put `data/notes/` inside Jianguoyun / OneDrive / Syncthing and point `storage.notes_dir` in `config.yaml` at it — pick one of the two, not both.
 
@@ -357,6 +362,7 @@ Twenty failed verifications within 60 seconds trigger throttling (429); a valid 
 | POST | `/v1/settings/reindex` | rebuild the vector index in the background |
 | GET | `/v1/settings/reindex/status` | reindex progress |
 | POST | `/v1/sync/run` | trigger one cloud sync |
+| POST | `/v1/sync/preview` | read-only preview: returns how many files would be uploaded / downloaded / deleted / conflicted, plus the list |
 | GET | `/v1/sync/status` | sync state and last report |
 | POST | `/v1/sync/test` | test WebDAV connectivity (the body may override url / account / folder, empty means use the saved ones) |
 | GET | `/v1/sync/browse` | list remote folders |
@@ -476,7 +482,7 @@ Not recommended. Once it is reduced to a single account, tools running as anothe
 
 ## Known limitations
 
-- Single process (uvicorn with one worker); multiple instances cannot share the same SQLite file
+- Single process (uvicorn with one worker); multiple instances cannot share the same SQLite file; only one process may use a given `data/`, a second one is stopped at startup by `data/.instance.lock`
 - Vector search depends on an external embedding service; without one only keyword search runs
 - WebDAV sync reconciles whole files, so it is not suited to very large notes edited concurrently
 - The `trigram` tokenizer cannot index two-character Chinese words; they degrade to fuzzy matching
