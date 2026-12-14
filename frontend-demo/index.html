@@ -2385,6 +2385,16 @@ document.addEventListener('keydown', e => {
     if (pathname === '/v1/sync/test') {
       return { body: { ok: true, message: '演示版：WebDAV 连接为模拟结果', latency_ms: 312 } };
     }
+    if (pathname === '/v1/sync/preview') {
+      return {
+        body: {
+          ok: true, dry_run: true,
+          summary: { upload: 0, download: 0, delete_local: 0, delete_remote: 0,
+                     conflict: 0, skipped: notes.length },
+          planned: [], warnings: [], errors: []
+        }
+      };
+    }
     if (pathname === '/v1/sync/run') {
       return { body: { ok: true, message: '演示版：已模拟同步', status_url: '/v1/sync/status' } };
     }
