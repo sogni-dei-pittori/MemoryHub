@@ -65,6 +65,18 @@ def test_dry_run_previews_without_writing(client):
     assert "agent:agent-b" not in note["tags"], "dry_run 不能落盘"
 
 
+def test_dry_run_without_match_does_not_create(client):
+    """没有命中重复时，dry_run 也必须是纯预演。"""
+    write(client, NOTE_A, agent="agent-a")
+    data = write(client, "FastAPI 部署笔记：用 uvicorn 起服务，反向代理交给 nginx。",
+                 agent="agent-b", dry_run=True)
+
+    assert data["action"] == "preview"
+    assert data["matched_note_id"] is None
+    assert data["id"] is None
+    assert total(client) == 1
+
+
 def test_skip_policy_keeps_original(client):
     first = write(client, NOTE_A, agent="agent-a")
     data = write(client, NOTE_A_MORE, agent="agent-b", on_duplicate="skip")

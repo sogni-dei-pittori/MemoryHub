@@ -188,9 +188,10 @@ class NoteStore:
                 "matched_note_id": best["id"] if matched else None,
             }
 
-            if matched and dry_run:
+            if dry_run:
+                # 未命中重复也必须预演：否则会把「只看一眼」的调用变成真实写入
                 return {**result, "action": "preview",
-                        "note": self.db.get_note(best["id"])}
+                        "note": self.db.get_note(best["id"]) if matched else None}
             if matched and on_duplicate == "skip":
                 return {**result, "action": "skipped",
                         "note": self.db.get_note(best["id"])}
